@@ -1,0 +1,1641 @@
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import {
+  Plus,
+  Trash2,
+  Check,
+  X,
+  CakeSlice,
+  Users,
+  CalendarDays,
+  ClipboardList,
+  Loader2,
+  Wallet,
+  ChevronLeft,
+  ChevronRight,
+  PartyPopper,
+  Sparkles,
+  MessageCircle,
+  Pencil,
+} from "lucide-react";
+
+const DIAS = ["lunes", "martes", "miercoles", "jueves", "viernes"];
+const DIA_LABEL = { lunes: "Lunes", martes: "Martes", miercoles: "Miércoles", jueves: "Jueves", viernes: "Viernes" };
+const TIPOS_TRABAJO = { pinzas: "Pizza napolitana", eventos: "Decoración de evento" };
+const TIPO_CARGO_LABEL = { pinzas: "Pizza napolitana", eventos: "Decoración de evento", tortas: "Torta", ocasional: "Comida ocasional" };
+
+const PLANTILLA_DEFAULT = {
+  lunes: [
+    { nombre: "Romanitas de pollo con arroz", precio: 0 },
+    { nombre: "Tiritas de pechuga a la plancha con fideos a la manteca", precio: 0 },
+  ],
+  martes: [
+    { nombre: "Guisito de carne con fideos", precio: 0 },
+    { nombre: "Pollo al horno con arroz y queso", precio: 0 },
+  ],
+  miercoles: [
+    { nombre: "Milanesa de pollo con fideos a la crema", precio: 0 },
+    { nombre: "Pollo a la crema con arroz", precio: 0 },
+  ],
+  jueves: [
+    { nombre: "Salsa boloñesa con spaghetti", precio: 0 },
+    { nombre: "Lomo de cerdo al horno con arroz", precio: 0 },
+  ],
+  viernes: [
+    { nombre: "Nuggets con papas fritas", precio: 0 },
+    { nombre: "Hamburguesa con queso y papas fritas", precio: 0 },
+    { nombre: "Salteado de pollo con vegetales y arroz", precio: 0 },
+  ],
+};
+
+function todayISO() {
+  const d = new Date();
+  return d.toISOString().slice(0, 10);
+}
+function diaKeyFromISO(iso) {
+  const d = new Date(iso + "T12:00:00");
+  const idx = d.getDay();
+  return ["domingo", "lunes", "martes", "miercoles", "jueves", "viernes", "sabado"][idx];
+}
+function fmtFecha(iso) {
+  const d = new Date(iso + "T12:00:00");
+  return d.toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long" });
+}
+function fmtFechaCorta(iso) {
+  const d = new Date(iso + "T12:00:00");
+  return d.toLocaleDateString("es-AR", { weekday: "short", day: "numeric", month: "short" });
+}
+function uid() {
+  return Math.random().toString(36).slice(2, 10);
+}
+function toISO(d) {
+  return d.toISOString().slice(0, 10);
+}
+function addDays(iso, n) {
+  const d = new Date(iso + "T12:00:00");
+  d.setDate(d.getDate() + n);
+  return toISO(d);
+}
+function getWeekRange(iso) {
+  const d = new Date(iso + "T12:00:00");
+  const dow = d.getDay();
+  const diffToMonday = dow === 0 ? -6 : 1 - dow;
+  const monday = new Date(d);
+  monday.setDate(d.getDate() + diffToMonday);
+  const friday = new Date(monday);
+  friday.setDate(monday.getDate() + 4);
+  return { start: toISO(monday), end: toISO(friday) };
+}
+function shiftWeek(iso, delta) {
+  const d = new Date(iso + "T12:00:00");
+  d.setDate(d.getDate() + delta * 7);
+  return toISO(d);
+}
+function getMonthRange(iso) {
+  const d = new Date(iso + "T12:00:00");
+  const first = new Date(d.getFullYear(), d.getMonth(), 1);
+  const last = new Date(d.getFullYear(), d.getMonth() + 1, 0);
+  return { start: toISO(first), end: toISO(last) };
+}
+function shiftMonth(iso, delta) {
+  const d = new Date(iso + "T12:00:00");
+  d.setMonth(d.getMonth() + delta);
+  return toISO(d);
+}
+function fmtMoneda(n) {
+  return `Gs. ${(Number(n) || 0).toLocaleString("es-PY", { maximumFractionDigits: 0 })}`;
+}
+function fmtRango(start, end) {
+  const s = new Date(start + "T12:00:00");
+  const e = new Date(end + "T12:00:00");
+  const opts = { day: "numeric", month: "short" };
+  return `${s.toLocaleDateString("es-AR", opts)} – ${e.toLocaleDateString("es-AR", opts)}`;
+}
+function normalizeOpcion(op) {
+  return typeof op === "string" ? { nombre: op, precio: 0 } : { nombre: op.nombre || "", precio: Number(op.precio) || 0 };
+}
+function normalizePlantilla(p) {
+  const next = {};
+  DIAS.forEach((dia) => {
+    next[dia] = (p[dia] || []).map(normalizeOpcion);
+  });
+  return next;
+}
+// Resuelve el menú vigente para la semana (clave = lunes ISO de esa semana):
+// si esa semana tiene su propio menú guardado, lo usa; si no, hereda el de la
+// semana definida más reciente hacia atrás (así los precios "quedan" hasta que
+// se cambien de nuevo, sin necesidad de recargar cada semana a mano).
+function menuVacio() {
+  const vacio = {};
+  DIAS.forEach((dia) => { vacio[dia] = []; });
+  return vacio;
+}
+// Resuelve el menú de una semana: si tiene su propio menú guardado lo usa; si no,
+// la deja vacía (sin platos ni precios) en vez de heredar de otra semana. Así una
+// semana sin movimiento (vacaciones, receso) no arrastra precios viejos ni genera
+// cargos de comedor por accidente — queda lista para cargar cuando corresponda.
+function menuParaSemana(menus, weekStartISO) {
+  if (menus[weekStartISO]) return normalizePlantilla(menus[weekStartISO]);
+  return menuVacio();
+}
+function semanaPorDefectoEnvio() {
+  const hoy = todayISO();
+  const dow = new Date(hoy + "T12:00:00").getDay();
+  if (dow === 6) return addDays(hoy, 2);
+  if (dow === 0) return addDays(hoy, 1);
+  return hoy;
+}
+function construirMensajeMenu(plantilla, rango) {
+  let msg = `🍽️ *Menú semanal CCPA*\n${fmtRango(rango.start, rango.end)}\n\n`;
+  DIAS.forEach((dia) => {
+    msg += `*${DIA_LABEL[dia]}*\n`;
+    (plantilla[dia] || []).forEach((op) => {
+      msg += `• ${op.nombre}${op.precio ? ` — ${fmtMoneda(op.precio)}` : ""}\n`;
+    });
+    msg += `\n`;
+  });
+  msg += `Avisame qué elige tu hijo/a para cada día 🙂`;
+  return msg.trim();
+}
+function nombreMes(iso) {
+  const s = new Date(iso + "T12:00:00").toLocaleDateString("es-AR", { month: "long" });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+// Etiqueta del período a partir del rango real de fechas de las comidas: si caen
+// todas en el mismo mes, muestra solo ese mes; si abarca varios, "Marzo a Julio".
+function etiquetaPeriodoComidas(fechaInicio, fechaFin) {
+  const mesIni = nombreMes(fechaInicio);
+  const mesFin = nombreMes(fechaFin);
+  return mesIni === mesFin ? mesIni : `${mesIni} a ${mesFin}`;
+}
+function construirMensajeExtractoAlumno(nombre, etiquetaPeriodo, comidas, pagoTotal, saldoTotal) {
+  let msg = `📋 *Extracto — ${nombre}*\nPeríodo (${etiquetaPeriodo}): ${comidas} comida${comidas === 1 ? "" : "s"}\n\n`;
+  msg += `Pagado: ${fmtMoneda(pagoTotal)}\n`;
+  msg += saldoTotal > 0
+    ? `Total: *${fmtMoneda(saldoTotal)}*`
+    : saldoTotal < 0
+    ? `A favor: ${fmtMoneda(-saldoTotal)}`
+    : `Cuenta al día`;
+  return msg;
+}
+function construirMensajeExtractoCliente(nombre, cantidadTrabajos, pagoTotal, saldoTotal) {
+  let msg = `📋 *Extracto — ${nombre}*\n${cantidadTrabajos} trabajo${cantidadTrabajos === 1 ? "" : "s"}\n\n`;
+  msg += `Pagado: ${fmtMoneda(pagoTotal)}\n`;
+  msg += saldoTotal > 0
+    ? `Total: *${fmtMoneda(saldoTotal)}*`
+    : saldoTotal < 0
+    ? `A favor: ${fmtMoneda(-saldoTotal)}`
+    : `Cuenta al día`;
+  return msg;
+}
+// Ejecuta fn() y, si algo falla (por ejemplo una fecha con un formato inesperado),
+// devuelve un mensaje mínimo en vez de dejar el botón sin reaccionar en silencio.
+function intentar(fn, fallback) {
+  try {
+    return fn();
+  } catch (e) {
+    return fallback;
+  }
+}
+// WhatsApp necesita el número en formato internacional (código de país + número,
+// sin el "0" inicial que se usa localmente). Si alguien anotó el número como se
+// escribe normalmente acá ("0981 123 456"), esto lo corrige a "595981123456"
+// para que el link realmente abra el chat en vez de no hacer nada.
+function normalizarTelefono(telefono) {
+  if (!telefono) return "";
+  let n = telefono.replace(/\D/g, "");
+  if (!n) return "";
+  if (n.startsWith("595")) return n;
+  if (n.startsWith("0")) return "595" + n.slice(1);
+  return "595" + n;
+}
+function waLink(telefono, mensaje) {
+  const numero = normalizarTelefono(telefono);
+  let texto = mensaje;
+  // Límite de seguridad: si el mensaje codificado queda demasiado largo, algunos
+  // navegadores/WhatsApp simplemente no abren el link (sin mostrar ningún error).
+  // Si pasa, recortamos y avisamos que hay más detalle disponible en la app.
+  if (encodeURIComponent(texto).length > 1800) {
+    texto = texto.slice(0, 1200) + "\n\n(Extracto recortado por ser muy largo — pedí el detalle completo si lo necesitás.)";
+  }
+  return `https://wa.me/${numero}?text=${encodeURIComponent(texto)}`;
+}
+
+function useGoogleFonts() {
+  useEffect(() => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href =
+      "https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Work+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap";
+    document.head.appendChild(link);
+    return () => document.head.removeChild(link);
+  }, []);
+}
+
+async function loadJSON(key, fallback) {
+  try {
+    const res = await window.storage.get(key, false);
+    if (!res) return fallback;
+    return JSON.parse(res.value);
+  } catch (e) {
+    return fallback;
+  }
+}
+async function saveJSON(key, value) {
+  try {
+    await window.storage.set(key, JSON.stringify(value), false);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+const TABS = [
+  { id: "hoy", label: "Comidas", icon: CalendarDays },
+  { id: "alumnos", label: "Alumnos", icon: Users },
+  { id: "menu", label: "Menú", icon: ClipboardList },
+  { id: "tortas", label: "Tortas", icon: CakeSlice },
+  { id: "eventos", label: "Eventos", icon: PartyPopper },
+  { id: "cuentas", label: "Cuentas", icon: Wallet },
+];
+
+export default function ComedorApp() {
+  useGoogleFonts();
+  const [tab, setTab] = useState("hoy");
+  const [vistaComidas, setVistaComidas] = useState("dia");
+  const [loading, setLoading] = useState(true);
+  const [menus, setMenus] = useState({});
+  const [alumnos, setAlumnos] = useState([]);
+  const [tortas, setTortas] = useState([]);
+  const [trabajos, setTrabajos] = useState([]);
+  const [fecha, setFecha] = useState(todayISO());
+  const [pedidosCache, setPedidosCache] = useState({}); // fecha -> { elecciones, ocasionales } (solo para render)
+  const pedidosRef = useRef({}); // espejo sincrónico: siempre tiene el valor real más reciente, sin demoras de React
+  const [saveFlash, setSaveFlash] = useState(false);
+  const [cargos, setCargos] = useState([]);
+  const [pagos, setPagos] = useState([]);
+  const [semanaRef, setSemanaRef] = useState(todayISO());
+
+  useEffect(() => {
+    (async () => {
+      const [m, pOld, a, t, tr, c, pg] = await Promise.all([
+        loadJSON("menus-semanales", null),
+        loadJSON("plantilla-semanal", null),
+        loadJSON("alumnos", []),
+        loadJSON("tortas", []),
+        loadJSON("trabajos", []),
+        loadJSON("cargos", []),
+        loadJSON("pagos", []),
+      ]);
+      let menusIniciales;
+      if (m) {
+        menusIniciales = m;
+      } else {
+        // Migración: si ya existía un único menú (versión anterior de la app), lo dejamos
+        // como base histórica desde siempre, para no perder los precios ya cargados.
+        menusIniciales = { "2000-01-03": normalizePlantilla(pOld || PLANTILLA_DEFAULT) };
+        await saveJSON("menus-semanales", menusIniciales);
+      }
+      setMenus(menusIniciales);
+      setAlumnos(a);
+      setTortas(t);
+      setTrabajos(tr);
+      setCargos(c);
+      setPagos(pg);
+      setLoading(false);
+    })();
+  }, []);
+
+  // Devuelve el pedido REAL de una fecha, esperando el fetch a storage si todavía no llegó.
+  // Usa pedidosRef (sincrónico) para que dos llamadas simultáneas nunca pisen el fetch una de la otra.
+  const obtenerPedidoFecha = async (fechaStr) => {
+    if (pedidosRef.current[fechaStr]) return pedidosRef.current[fechaStr];
+    const data = await loadJSON(`pedidos:${fechaStr}`, { elecciones: {}, ocasionales: [] });
+    if (!pedidosRef.current[fechaStr]) {
+      pedidosRef.current = { ...pedidosRef.current, [fechaStr]: data };
+      setPedidosCache((prev) => (prev[fechaStr] ? prev : { ...prev, [fechaStr]: data }));
+    }
+    return pedidosRef.current[fechaStr];
+  };
+
+  const cargarFechaSiFalta = useCallback((fechaStr) => {
+    obtenerPedidoFecha(fechaStr);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    cargarFechaSiFalta(fecha);
+  }, [fecha, cargarFechaSiFalta]);
+
+  useEffect(() => {
+    if (vistaComidas !== "semana") return;
+    const rango = getWeekRange(semanaRef);
+    DIAS.forEach((_, i) => cargarFechaSiFalta(addDays(rango.start, i)));
+  }, [vistaComidas, semanaRef, cargarFechaSiFalta]);
+
+  useEffect(() => {
+    const fechas = [...new Set(cargos.filter((c) => c.tipo === "comedor").map((c) => c.fecha))];
+    fechas.forEach((f) => cargarFechaSiFalta(f));
+  }, [cargos, cargarFechaSiFalta]);
+
+  const flash = useCallback(() => {
+    setSaveFlash(true);
+    setTimeout(() => setSaveFlash(false), 900);
+  }, []);
+
+  const diaKey = diaKeyFromISO(fecha);
+  const esFinde = diaKey === "domingo" || diaKey === "sabado";
+  const opcionesHoy = esFinde ? [] : menuParaSemana(menus, getWeekRange(fecha).start)[diaKey] || [];
+  const pedidoDia = pedidosCache[fecha] || { elecciones: {}, ocasionales: [] };
+
+  // Actualiza la elección de UN alumno para una fecha. Primero espera el dato real
+  // guardado (obtenerPedidoFecha) y recién ahí aplica el cambio, así nunca se pisa
+  // lo que ya eligieron otros alumnos en esa misma fecha.
+  const actualizarEleccionFecha = async (fechaStr, alumnoId, valor) => {
+    const current = await obtenerPedidoFecha(fechaStr);
+    const elecciones = { ...current.elecciones };
+    if (valor === undefined) delete elecciones[alumnoId];
+    else elecciones[alumnoId] = valor;
+    const next = { ...current, elecciones };
+    pedidosRef.current = { ...pedidosRef.current, [fechaStr]: next };
+    setPedidosCache((prev) => ({ ...prev, [fechaStr]: next }));
+    saveJSON(`pedidos:${fechaStr}`, next);
+
+    setCargos((prevCargos) => {
+      const diaK = diaKeyFromISO(fechaStr);
+      const opciones = menuParaSemana(menus, getWeekRange(fechaStr).start)[diaK] || [];
+      const filtrados = prevCargos.filter((c) => !(c.tipo === "comedor" && c.alumnoId === alumnoId && c.fecha === fechaStr));
+      let nextCargos = filtrados;
+      if (typeof valor === "number") {
+        const monto = Number(opciones[valor]?.precio) || 0;
+        nextCargos = [...filtrados, { id: uid(), tipo: "comedor", alumnoId, fecha: fechaStr, monto }];
+      }
+      saveJSON("cargos", nextCargos);
+      return nextCargos;
+    });
+
+    flash();
+  };
+
+  const elegirOpcion = (alumnoId, opcionIdx) => actualizarEleccionFecha(fecha, alumnoId, opcionIdx);
+  const marcarAusente = (alumnoId) => actualizarEleccionFecha(fecha, alumnoId, "ausente");
+  const quitarEleccion = (alumnoId) => actualizarEleccionFecha(fecha, alumnoId, undefined);
+
+  const actualizarOcasionales = async (fechaStr, updater) => {
+    const current = await obtenerPedidoFecha(fechaStr);
+    const next = { ...current, ocasionales: updater(current.ocasionales) };
+    pedidosRef.current = { ...pedidosRef.current, [fechaStr]: next };
+    setPedidosCache((prev) => ({ ...prev, [fechaStr]: next }));
+    saveJSON(`pedidos:${fechaStr}`, next);
+    flash();
+  };
+  const agregarOcasional = (nombre, opcionIdx) => {
+    if (!nombre.trim()) return;
+    const ocasionalId = uid();
+    actualizarOcasionales(fecha, (ocasionales) => [...ocasionales, { id: ocasionalId, nombre: nombre.trim(), opcionIdx }]);
+    const diaK = diaKeyFromISO(fecha);
+    const monto = Number(menuParaSemana(menus, getWeekRange(fecha).start)[diaK]?.[opcionIdx]?.precio) || 0;
+    setCargos((prevCargos) => {
+      const nextCargos = [
+        ...prevCargos,
+        { id: uid(), tipo: "ocasional", cliente: nombre.trim(), fecha, monto, detalle: "Comida ocasional", trabajoId: ocasionalId },
+      ];
+      saveJSON("cargos", nextCargos);
+      return nextCargos;
+    });
+    flash();
+  };
+  const quitarOcasional = (id) => {
+    actualizarOcasionales(fecha, (ocasionales) => ocasionales.filter((o) => o.id !== id));
+    setCargos((prevCargos) => {
+      const nextCargos = prevCargos.filter((c) => c.trabajoId !== id);
+      saveJSON("cargos", nextCargos);
+      return nextCargos;
+    });
+    flash();
+  };
+
+  const agregarAlumno = async (nombre, curso, telefono) => {
+    if (!nombre.trim()) return;
+    const next = [...alumnos, { id: uid(), nombre: nombre.trim(), curso: curso.trim(), telefono: telefono.trim() }];
+    setAlumnos(next);
+    await saveJSON("alumnos", next);
+    flash();
+  };
+  const quitarAlumno = async (id) => {
+    const next = alumnos.filter((a) => a.id !== id);
+    setAlumnos(next);
+    await saveJSON("alumnos", next);
+    flash();
+  };
+  const editarAlumno = async (id, nombre, curso, telefono) => {
+    if (!nombre.trim()) return;
+    const next = alumnos.map((a) => (a.id === id ? { ...a, nombre: nombre.trim(), curso: curso.trim(), telefono: telefono.trim() } : a));
+    setAlumnos(next);
+    await saveJSON("alumnos", next);
+    flash();
+  };
+
+  // Edita el menú de UNA semana puntual. Si esa semana todavía no tiene su propio
+  // menú guardado (está heredando de una anterior), primero lo "hace propio" copiando
+  // el vigente, y recién ahí aplica el cambio — así nunca se altera otra semana.
+  const actualizarMenuSemana = (weekStartISO, mutator) => {
+    setMenus((prev) => {
+      const base = prev[weekStartISO] ? normalizePlantilla(prev[weekStartISO]) : menuParaSemana(prev, weekStartISO);
+      const nextMenus = { ...prev, [weekStartISO]: mutator(base) };
+      saveJSON("menus-semanales", nextMenus);
+      return nextMenus;
+    });
+    flash();
+  };
+  const actualizarPlantilla = (weekStartISO, dia, idx, campo, valor) => {
+    actualizarMenuSemana(weekStartISO, (base) => ({
+      ...base,
+      [dia]: base[dia].map((o, i) => (i === idx ? { ...o, [campo]: campo === "precio" ? Number(valor) || 0 : valor } : o)),
+    }));
+  };
+  const agregarOpcion = (weekStartISO, dia) => {
+    actualizarMenuSemana(weekStartISO, (base) => ({ ...base, [dia]: [...base[dia], { nombre: "Nueva opción", precio: 0 }] }));
+  };
+  const quitarOpcion = (weekStartISO, dia, idx) => {
+    actualizarMenuSemana(weekStartISO, (base) => ({ ...base, [dia]: base[dia].filter((_, i) => i !== idx) }));
+  };
+  // Copia el menú vigente de una semana a las N semanas siguientes, para dejarlas
+  // definidas de antemano (por ejemplo, para calcular compras con anticipación).
+  const proyectarMenu = (weekStartISO, semanas) => {
+    setMenus((prev) => {
+      const base = prev[weekStartISO] ? normalizePlantilla(prev[weekStartISO]) : menuParaSemana(prev, weekStartISO);
+      const nextMenus = { ...prev };
+      for (let i = 1; i <= semanas; i++) {
+        nextMenus[shiftWeek(weekStartISO, i)] = base;
+      }
+      saveJSON("menus-semanales", nextMenus);
+      return nextMenus;
+    });
+    flash();
+  };
+
+  const agregarTorta = async (pedido) => {
+    const tortaId = uid();
+    const total = (Number(pedido.pesoKg) || 0) * (Number(pedido.precioKg) || 0) + (pedido.tupper ? Number(pedido.precioTupper) || 0 : 0);
+    const next = [...tortas, { id: tortaId, ...pedido, entregado: false }];
+    setTortas(next);
+    await saveJSON("tortas", next);
+    const detalle = `${pedido.sabor} — ${pedido.pesoKg || 0}kg × ${fmtMoneda(pedido.precioKg)}${
+      pedido.tupper ? ` + tupper ${fmtMoneda(pedido.precioTupper)}` : ""
+    }`;
+    const nextCargos = [
+      ...cargos,
+      { id: uid(), tipo: "tortas", cliente: pedido.cliente.trim(), fecha: pedido.fecha, monto: total, detalle, trabajoId: tortaId },
+    ];
+    setCargos(nextCargos);
+    await saveJSON("cargos", nextCargos);
+    flash();
+  };
+  const toggleEntregado = async (id) => {
+    const next = tortas.map((t) => (t.id === id ? { ...t, entregado: !t.entregado } : t));
+    setTortas(next);
+    await saveJSON("tortas", next);
+  };
+  const quitarTorta = async (id) => {
+    const next = tortas.filter((t) => t.id !== id);
+    setTortas(next);
+    await saveJSON("tortas", next);
+    const nextCargos = cargos.filter((c) => c.trabajoId !== id);
+    setCargos(nextCargos);
+    await saveJSON("cargos", nextCargos);
+    flash();
+  };
+
+  const agregarTrabajo = async (tipo, cliente, fechaTrabajo, detalle, precio) => {
+    if (!cliente.trim()) return;
+    const trabajoId = uid();
+    const nextTrabajos = [
+      ...trabajos,
+      { id: trabajoId, tipo, cliente: cliente.trim(), fecha: fechaTrabajo, detalle: detalle.trim(), precio: Number(precio) || 0, realizado: false },
+    ];
+    setTrabajos(nextTrabajos);
+    await saveJSON("trabajos", nextTrabajos);
+    const nextCargos = [
+      ...cargos,
+      { id: uid(), tipo, cliente: cliente.trim(), fecha: fechaTrabajo, monto: Number(precio) || 0, detalle: detalle.trim(), trabajoId },
+    ];
+    setCargos(nextCargos);
+    await saveJSON("cargos", nextCargos);
+    flash();
+  };
+  const toggleRealizado = async (id) => {
+    const next = trabajos.map((t) => (t.id === id ? { ...t, realizado: !t.realizado } : t));
+    setTrabajos(next);
+    await saveJSON("trabajos", next);
+  };
+  const quitarTrabajo = async (id) => {
+    const nextTrabajos = trabajos.filter((t) => t.id !== id);
+    setTrabajos(nextTrabajos);
+    await saveJSON("trabajos", nextTrabajos);
+    const nextCargos = cargos.filter((c) => c.trabajoId !== id);
+    setCargos(nextCargos);
+    await saveJSON("cargos", nextCargos);
+    flash();
+  };
+
+  const registrarPago = async ({ alumnoId, cliente, monto, fecha: fechaPago, nota }) => {
+    if (!monto || Number(monto) <= 0) return;
+    const next = [
+      ...pagos,
+      { id: uid(), alumnoId: alumnoId || null, cliente: cliente ? cliente.trim() : null, monto: Number(monto), fecha: fechaPago, nota: nota || "" },
+    ];
+    setPagos(next);
+    await saveJSON("pagos", next);
+    flash();
+  };
+
+  const quitarPago = async (id) => {
+    const next = pagos.filter((p) => p.id !== id);
+    setPagos(next);
+    await saveJSON("pagos", next);
+    flash();
+  };
+
+  const resumenHoy = useMemo(() => {
+    const counts = opcionesHoy.map(() => 0);
+    let ausentes = 0;
+    alumnos.forEach((a) => {
+      const v = pedidoDia.elecciones[a.id];
+      if (v === "ausente") ausentes++;
+      else if (typeof v === "number" && counts[v] !== undefined) counts[v]++;
+    });
+    pedidoDia.ocasionales.forEach((o) => {
+      if (counts[o.opcionIdx] !== undefined) counts[o.opcionIdx]++;
+    });
+    const total = counts.reduce((a, b) => a + b, 0);
+    return { counts, ausentes, total };
+  }, [alumnos, pedidoDia, opcionesHoy]);
+
+  if (loading) {
+    return (
+      <div style={{ background: PALETTE.bg, color: PALETTE.chalk, fontFamily: "'Work Sans', sans-serif" }} className="min-h-screen flex items-center justify-center">
+        <Loader2 className="animate-spin" size={28} />
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ background: PALETTE.bg, fontFamily: "'Work Sans', sans-serif" }} className="min-h-screen pb-24">
+      <Header saveFlash={saveFlash} />
+      <div className="max-w-3xl mx-auto px-4">
+        {tab === "hoy" && (
+          <>
+            <div className="flex gap-2 mb-4">
+              <button
+                onClick={() => setVistaComidas("dia")}
+                className="flex-1 text-xs py-2 rounded-lg font-medium"
+                style={{ background: vistaComidas === "dia" ? PALETTE.vino : PALETTE.card, color: vistaComidas === "dia" ? PALETTE.chalk : PALETTE.cardText }}
+              >
+                Vista diaria
+              </button>
+              <button
+                onClick={() => setVistaComidas("semana")}
+                className="flex-1 text-xs py-2 rounded-lg font-medium"
+                style={{ background: vistaComidas === "semana" ? PALETTE.vino : PALETTE.card, color: vistaComidas === "semana" ? PALETTE.chalk : PALETTE.cardText }}
+              >
+                Vista semanal
+              </button>
+            </div>
+            {vistaComidas === "dia" ? (
+              <TabHoy
+                fecha={fecha}
+                setFecha={setFecha}
+                esFinde={esFinde}
+                diaKey={diaKey}
+                opcionesHoy={opcionesHoy}
+                alumnos={alumnos}
+                pedidoDia={pedidoDia}
+                elegirOpcion={elegirOpcion}
+                marcarAusente={marcarAusente}
+                quitarEleccion={quitarEleccion}
+                agregarOcasional={agregarOcasional}
+                quitarOcasional={quitarOcasional}
+                resumen={resumenHoy}
+              />
+            ) : (
+              <TabSemana
+                alumnos={alumnos}
+                plantilla={menuParaSemana(menus, getWeekRange(semanaRef).start)}
+                semanaRef={semanaRef}
+                setSemanaRef={setSemanaRef}
+                semanaData={pedidosCache}
+                actualizarEleccionFecha={actualizarEleccionFecha}
+                loading={DIAS.some((_, i) => !pedidosCache[addDays(getWeekRange(semanaRef).start, i)])}
+              />
+            )}
+          </>
+        )}
+        {tab === "alumnos" && <TabAlumnos alumnos={alumnos} agregarAlumno={agregarAlumno} quitarAlumno={quitarAlumno} editarAlumno={editarAlumno} />}
+        {tab === "menu" && (
+          <TabMenu menus={menus} actualizarPlantilla={actualizarPlantilla} agregarOpcion={agregarOpcion} quitarOpcion={quitarOpcion} proyectarMenu={proyectarMenu} />
+        )}
+        {tab === "tortas" && <TabTortas tortas={tortas} agregarTorta={agregarTorta} toggleEntregado={toggleEntregado} quitarTorta={quitarTorta} />}
+        {tab === "eventos" && (
+          <TabEventos trabajos={trabajos} agregarTrabajo={agregarTrabajo} toggleRealizado={toggleRealizado} quitarTrabajo={quitarTrabajo} />
+        )}
+        {tab === "cuentas" && (
+          <TabCuentas
+            alumnos={alumnos}
+            cargos={cargos}
+            pagos={pagos}
+            registrarPago={registrarPago}
+            quitarPago={quitarPago}
+            pedidosCache={pedidosCache}
+            menus={menus}
+          />
+        )}
+      </div>
+      <BottomNav tab={tab} setTab={setTab} />
+    </div>
+  );
+}
+
+const PALETTE = {
+  bg: "#1F3324",
+  bgSoft: "#28402D",
+  chalk: "#F6F1E4",
+  chalkMuted: "#B9C4B4",
+  mostaza: "#E0A93D",
+  mostazaClaro: "#F3E4C0",
+  vino: "#7C2D3B",
+  card: "#F6F1E4",
+  cardText: "#20321F",
+};
+
+function LogoAS({ size = 52 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 100 100" style={{ flexShrink: 0 }}>
+      <circle cx="50" cy="50" r="47" fill={PALETTE.chalk} stroke={PALETTE.mostaza} strokeWidth="2.5" />
+      <text x="42" y="66" textAnchor="middle" fontFamily="Georgia, 'Times New Roman', serif" fontSize="52" fontWeight="700" fill={PALETTE.cardText}>
+        A
+      </text>
+      <text x="62" y="72" textAnchor="middle" fontFamily="'Caveat', cursive" fontSize="46" fontWeight="700" fill={PALETTE.vino}>
+        S
+      </text>
+      <line x1="24" y1="50" x2="76" y2="50" stroke={PALETTE.mostaza} strokeWidth="1" opacity="0.5" />
+    </svg>
+  );
+}
+
+function Header({ saveFlash }) {
+  return (
+    <div className="max-w-3xl mx-auto px-4 pt-6 pb-3 flex items-center justify-between">
+      <div className="flex items-center gap-3">
+        <LogoAS />
+        <div>
+          <div style={{ fontFamily: "'Caveat', cursive", color: PALETTE.mostaza }} className="text-3xl leading-none">
+            Alejandra Serafini
+          </div>
+          <div style={{ color: PALETTE.chalkMuted }} className="text-[10px] mt-1 tracking-wide uppercase">
+            Comedor CCPA · Tortas · Eventos
+          </div>
+        </div>
+      </div>
+      <div
+        style={{ opacity: saveFlash ? 1 : 0, color: PALETTE.mostaza, transition: "opacity .3s" }}
+        className="text-xs flex items-center gap-1 shrink-0"
+      >
+        <Check size={14} /> Guardado
+      </div>
+    </div>
+  );
+}
+
+function BottomNav({ tab, setTab }) {
+  return (
+    <div
+      style={{ background: PALETTE.bgSoft, borderTop: `1px solid ${PALETTE.chalkMuted}33` }}
+      className="fixed bottom-0 left-0 right-0"
+    >
+      <div className="max-w-3xl mx-auto grid grid-cols-6">
+        {TABS.map(({ id, label, icon: Icon }) => {
+          const active = tab === id;
+          return (
+            <button
+              key={id}
+              onClick={() => setTab(id)}
+              className="flex flex-col items-center gap-1 py-3 text-[9px] leading-tight"
+              style={{ color: active ? PALETTE.mostaza : PALETTE.chalkMuted }}
+            >
+              <Icon size={17} />
+              {label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function Card({ children, style }) {
+  return (
+    <div
+      style={{ background: PALETTE.card, color: PALETTE.cardText, borderRadius: 14, ...style }}
+      className="p-4 mb-4"
+    >
+      {children}
+    </div>
+  );
+}
+
+function TabHoy({ fecha, setFecha, esFinde, diaKey, opcionesHoy, alumnos, pedidoDia, elegirOpcion, marcarAusente, quitarEleccion, agregarOcasional, quitarOcasional, resumen }) {
+  const [ocasionalNombre, setOcasionalNombre] = useState("");
+  const [ocasionalOpcion, setOcasionalOpcion] = useState(0);
+
+  return (
+    <div>
+      <Card style={{ background: PALETTE.mostaza, color: "#2A1B05" }}>
+        <div className="flex items-center justify-between mb-2">
+          <input
+            type="date"
+            value={fecha}
+            onChange={(e) => setFecha(e.target.value)}
+            className="bg-transparent border-none text-sm font-semibold"
+            style={{ color: "#2A1B05" }}
+          />
+          <span className="text-xs capitalize opacity-80">{fmtFecha(fecha)}</span>
+        </div>
+        {esFinde ? (
+          <div className="text-sm font-medium">No hay servicio de comedor este día.</div>
+        ) : opcionesHoy.length === 0 ? (
+          <div className="text-sm font-medium">
+            Sin menú cargado esta semana (¿vacaciones o receso?). Cargalo en la pestaña "Menú" si va a haber comedor.
+          </div>
+        ) : (
+          <ul className="space-y-1">
+            {opcionesHoy.map((op, i) => (
+              <li key={i} style={{ fontFamily: "'Caveat', cursive" }} className="text-2xl leading-tight flex items-baseline gap-2">
+                <span>{i + 1}. {op.nombre}</span>
+                <span className="text-sm font-sans opacity-70">{fmtMoneda(op.precio)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      {!esFinde && opcionesHoy.length > 0 && (
+        <>
+          <Card>
+            <div className="text-sm font-semibold mb-3">Resumen de hoy</div>
+            <div className="flex flex-wrap gap-2 text-xs">
+              {opcionesHoy.map((op, i) => (
+                <span key={i} className="px-2 py-1 rounded-full" style={{ background: `${PALETTE.vino}1A`, color: PALETTE.vino }}>
+                  {op.nombre.split(" ").slice(0, 3).join(" ")}: <b>{resumen.counts[i] || 0}</b>
+                </span>
+              ))}
+              <span className="px-2 py-1 rounded-full bg-black/5">Ausentes: <b>{resumen.ausentes}</b></span>
+              <span className="px-2 py-1 rounded-full" style={{ background: PALETTE.mostaza, color: "#2A1B05" }}>
+                Total: <b>{resumen.total}</b>
+              </span>
+            </div>
+          </Card>
+
+          <Card>
+            <div className="text-sm font-semibold mb-3">Alumnos fijos ({alumnos.length})</div>
+            <div className="space-y-2">
+              {alumnos.length === 0 && <div className="text-sm opacity-60">Todavía no cargaste alumnos. Andá a la pestaña "Alumnos".</div>}
+              {alumnos.map((a) => {
+                const v = pedidoDia.elecciones[a.id];
+                return (
+                  <div key={a.id} className="flex items-center justify-between gap-2 py-1 border-b border-black/5 last:border-0">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium truncate">{a.nombre}</div>
+                      {a.curso && <div className="text-xs opacity-60">{a.curso}</div>}
+                      {v === "ausente" && (
+                        <div className="text-xs font-semibold mt-0.5" style={{ color: PALETTE.vino }}>
+                          Ausente
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {opcionesHoy.map((_, i) => (
+                        <button
+                          key={i}
+                          onClick={() => elegirOpcion(a.id, i)}
+                          className="w-7 h-7 rounded-full text-xs font-semibold"
+                          style={{
+                            background: v === i ? PALETTE.vino : "#0000000D",
+                            color: v === i ? PALETTE.chalk : PALETTE.cardText,
+                          }}
+                        >
+                          {i + 1}
+                        </button>
+                      ))}
+                      <button
+                        onClick={() => (v === "ausente" ? quitarEleccion(a.id) : marcarAusente(a.id))}
+                        className="w-7 h-7 rounded-full text-xs"
+                        style={{ background: v === "ausente" ? PALETTE.vino : "#0000000D", color: v === "ausente" ? PALETTE.chalk : PALETTE.cardText }}
+                        title="Ausente"
+                      >
+                        <X size={14} className="mx-auto" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+
+          <Card>
+            <div className="text-sm font-semibold mb-3">Pedidos ocasionales de hoy</div>
+            <div className="space-y-2 mb-3">
+              {pedidoDia.ocasionales.map((o) => (
+                <div key={o.id} className="flex items-center justify-between py-1 border-b border-black/5 last:border-0">
+                  <span className="text-sm">
+                    {o.nombre} — <span className="opacity-60">opción {o.opcionIdx + 1}</span>
+                  </span>
+                  <button onClick={() => quitarOcasional(o.id)}><Trash2 size={15} style={{ color: PALETTE.vino }} /></button>
+                </div>
+              ))}
+              {pedidoDia.ocasionales.length === 0 && <div className="text-sm opacity-60">Ninguno todavía.</div>}
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={ocasionalNombre}
+                onChange={(e) => setOcasionalNombre(e.target.value)}
+                placeholder="Nombre del chico/a"
+                className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5"
+              />
+              <select
+                value={ocasionalOpcion}
+                onChange={(e) => setOcasionalOpcion(Number(e.target.value))}
+                className="px-2 py-2 rounded-lg text-sm bg-black/5"
+              >
+                {opcionesHoy.map((op, i) => (
+                  <option key={i} value={i}>Opción {i + 1}</option>
+                ))}
+              </select>
+              <button
+                onClick={() => { agregarOcasional(ocasionalNombre, ocasionalOpcion); setOcasionalNombre(""); }}
+                className="px-3 py-2 rounded-lg"
+                style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+              >
+                <Plus size={16} />
+              </button>
+            </div>
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}
+
+function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, actualizarEleccionFecha, loading }) {
+  const rango = getWeekRange(semanaRef);
+  const weekDates = DIAS.map((_, i) => addDays(rango.start, i));
+  const irAnterior = () => setSemanaRef((r) => shiftWeek(r, -1));
+  const irSiguiente = () => setSemanaRef((r) => shiftWeek(r, 1));
+
+  return (
+    <div>
+      <Card>
+        <div className="flex items-center justify-between">
+          <button onClick={irAnterior}><ChevronLeft size={18} /></button>
+          <span className="text-sm font-semibold capitalize">{fmtRango(rango.start, rango.end)}</span>
+          <button onClick={irSiguiente}><ChevronRight size={18} /></button>
+        </div>
+        <div className="text-xs opacity-60 mt-2">
+          Cargá de una vez lo que cada chico/a contó que va a comer esta semana (los números son las opciones del menú de ese día, X = ausente).
+        </div>
+      </Card>
+      <Card>
+        {loading ? (
+          <div className="text-sm opacity-60 flex items-center gap-2"><Loader2 size={16} className="animate-spin" /> Cargando…</div>
+        ) : (
+          <div className="overflow-x-auto -mx-4 px-4">
+            <table className="text-xs w-full min-w-[420px]">
+              <thead>
+                <tr>
+                  <th className="text-left pb-2 pr-2 sticky left-0" style={{ background: PALETTE.card }}>Alumno</th>
+                  {DIAS.map((dia) => (
+                    <th key={dia} className="pb-2 px-1 font-medium">{DIA_LABEL[dia].slice(0, 3)}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {alumnos.map((a) => (
+                  <tr key={a.id} className="border-t border-black/5">
+                    <td className="py-1.5 pr-2 sticky left-0 truncate max-w-[100px]" style={{ background: PALETTE.card }}>{a.nombre}</td>
+                    {DIAS.map((dia, i) => {
+                      const fechaCelda = weekDates[i];
+                      const pedido = semanaData[fechaCelda] || { elecciones: {} };
+                      const v = pedido.elecciones ? pedido.elecciones[a.id] : undefined;
+                      const opciones = plantilla[dia] || [];
+                      return (
+                        <td key={dia} className="py-1 px-1">
+                          <select
+                            value={v === undefined ? "" : v}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              const valor = raw === "" ? undefined : raw === "ausente" ? "ausente" : Number(raw);
+                              actualizarEleccionFecha(fechaCelda, a.id, valor);
+                            }}
+                            className="w-full px-1 py-1 rounded bg-black/5 text-xs"
+                          >
+                            <option value="">–</option>
+                            {opciones.map((op, idx) => (
+                              <option key={idx} value={idx}>{idx + 1}</option>
+                            ))}
+                            <option value="ausente">X</option>
+                          </select>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+                {alumnos.length === 0 && (
+                  <tr><td colSpan={6} className="py-3 text-sm opacity-60">Sin alumnos cargados.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+function TabAlumnos({ alumnos, agregarAlumno, quitarAlumno, editarAlumno }) {
+  const [nombre, setNombre] = useState("");
+  const [curso, setCurso] = useState("");
+  const [telefono, setTelefono] = useState("");
+  const [editandoId, setEditandoId] = useState(null);
+  const [editNombre, setEditNombre] = useState("");
+  const [editCurso, setEditCurso] = useState("");
+  const [editTelefono, setEditTelefono] = useState("");
+
+  const empezarEdicion = (a) => {
+    setEditandoId(a.id);
+    setEditNombre(a.nombre);
+    setEditCurso(a.curso || "");
+    setEditTelefono(a.telefono || "");
+  };
+  const guardarEdicion = () => {
+    editarAlumno(editandoId, editNombre, editCurso, editTelefono);
+    setEditandoId(null);
+  };
+
+  return (
+    <div>
+      <Card>
+        <div className="text-sm font-semibold mb-3">Agregar alumno fijo</div>
+        <div className="flex gap-2 flex-wrap">
+          <input value={nombre} onChange={(e) => setNombre(e.target.value)} placeholder="Nombre" className="flex-1 min-w-[120px] px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <input value={curso} onChange={(e) => setCurso(e.target.value)} placeholder="Curso (opcional)" className="w-24 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <input value={telefono} onChange={(e) => setTelefono(e.target.value)} placeholder="WhatsApp (opcional)" className="w-36 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <button
+            onClick={() => { agregarAlumno(nombre, curso, telefono); setNombre(""); setCurso(""); setTelefono(""); }}
+            className="px-3 py-2 rounded-lg"
+            style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+          >
+            <Plus size={16} />
+          </button>
+        </div>
+      </Card>
+      <Card>
+        <div className="text-sm font-semibold mb-3">Lista de alumnos ({alumnos.length})</div>
+        <div className="space-y-2">
+          {alumnos.map((a) =>
+            editandoId === a.id ? (
+              <div key={a.id} className="py-2 border-b border-black/5 last:border-0">
+                <div className="flex gap-2 flex-wrap mb-2">
+                  <input value={editNombre} onChange={(e) => setEditNombre(e.target.value)} placeholder="Nombre" className="flex-1 min-w-[120px] px-3 py-2 rounded-lg text-sm bg-black/5" />
+                  <input value={editCurso} onChange={(e) => setEditCurso(e.target.value)} placeholder="Curso" className="w-24 px-3 py-2 rounded-lg text-sm bg-black/5" />
+                  <input value={editTelefono} onChange={(e) => setEditTelefono(e.target.value)} placeholder="WhatsApp" className="w-36 px-3 py-2 rounded-lg text-sm bg-black/5" />
+                </div>
+                <div className="flex gap-2">
+                  <button onClick={guardarEdicion} className="flex-1 py-1.5 rounded-lg text-sm font-semibold" style={{ background: PALETTE.vino, color: PALETTE.chalk }}>
+                    Guardar
+                  </button>
+                  <button onClick={() => setEditandoId(null)} className="px-3 py-1.5 rounded-lg text-sm bg-black/5">
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div key={a.id} className="flex items-center justify-between py-1 border-b border-black/5 last:border-0">
+                <div>
+                  <div className="text-sm font-medium">{a.nombre}</div>
+                  <div className="text-xs opacity-60">{[a.curso, a.telefono].filter(Boolean).join(" · ")}</div>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <button onClick={() => empezarEdicion(a)}><Pencil size={15} style={{ color: PALETTE.cardText }} /></button>
+                  <button onClick={() => quitarAlumno(a.id)}><Trash2 size={16} style={{ color: PALETTE.vino }} /></button>
+                </div>
+              </div>
+            )
+          )}
+          {alumnos.length === 0 && <div className="text-sm opacity-60">Sin alumnos cargados.</div>}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function TabMenu({ menus, actualizarPlantilla, agregarOpcion, quitarOpcion, proyectarMenu }) {
+  const [semanaRef, setSemanaRef] = useState(semanaPorDefectoEnvio());
+  const [semanasProyectar, setSemanasProyectar] = useState(4);
+  const rango = getWeekRange(semanaRef);
+  const weekKey = rango.start;
+  const plantilla = menuParaSemana(menus, weekKey);
+  const esPropia = !!menus[weekKey];
+  const mensaje = construirMensajeMenu(plantilla, rango);
+
+  return (
+    <div>
+      <Card>
+        <div className="flex items-center justify-between mb-1">
+          <button onClick={() => setSemanaRef((r) => shiftWeek(r, -1))}><ChevronLeft size={18} /></button>
+          <span className="text-sm font-semibold capitalize">{fmtRango(rango.start, rango.end)}</span>
+          <button onClick={() => setSemanaRef((r) => shiftWeek(r, 1))}><ChevronRight size={18} /></button>
+        </div>
+        <div className="text-xs opacity-60">
+          {esPropia
+            ? "Este es el menú propio de esta semana."
+            : "Esta semana todavía no tiene menú cargado (por ejemplo, si es receso o vacaciones). No se va a generar ningún cargo de comedor hasta que agregues opciones."}
+        </div>
+      </Card>
+
+      {DIAS.map((dia) => (
+        <Card key={dia}>
+          <div className="text-sm font-semibold mb-2">{DIA_LABEL[dia]}</div>
+          <div className="space-y-2">
+            {plantilla[dia].map((op, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <input
+                  value={op.nombre}
+                  onChange={(e) => actualizarPlantilla(weekKey, dia, i, "nombre", e.target.value)}
+                  className="flex-1 px-3 py-2 rounded-lg text-sm bg-black/5"
+                />
+                <input
+                  value={op.precio === 0 ? "" : op.precio}
+                  onChange={(e) => actualizarPlantilla(weekKey, dia, i, "precio", e.target.value)}
+                  placeholder="Precio"
+                  inputMode="decimal"
+                  className="w-24 px-3 py-2 rounded-lg text-sm bg-black/5"
+                />
+                <button onClick={() => quitarOpcion(weekKey, dia, i)}><Trash2 size={15} style={{ color: PALETTE.vino }} /></button>
+              </div>
+            ))}
+          </div>
+          <button
+            onClick={() => agregarOpcion(weekKey, dia)}
+            className="mt-2 text-xs px-3 py-1.5 rounded-full"
+            style={{ background: `${PALETTE.mostaza}33`, color: "#5A4109" }}
+          >
+            + agregar opción
+          </button>
+        </Card>
+      ))}
+      <div className="text-xs px-1 mb-4" style={{ color: PALETTE.chalkMuted }}>
+        El precio de cada opción es el que se cobra en la cuenta cuando se elige ese plato esa semana. Cambiarlo acá
+        solo afecta esta semana en adelante (hasta que lo vuelvas a cambiar); las semanas ya pasadas quedan tal como
+        estaban.
+      </div>
+
+      <Card>
+        <div className="text-sm font-semibold mb-1">Proyectar este menú a futuro</div>
+        <div className="text-xs opacity-60 mb-3">
+          Copia el menú de esta semana a las próximas semanas, para dejarlo definido de antemano y poder calcular las
+          compras con anticipación.
+        </div>
+        <div className="flex gap-2 items-center">
+          <input
+            type="number"
+            min={1}
+            max={26}
+            value={semanasProyectar}
+            onChange={(e) => setSemanasProyectar(Number(e.target.value) || 1)}
+            className="w-16 px-3 py-2 rounded-lg text-sm bg-black/5"
+          />
+          <span className="text-xs opacity-70">semanas</span>
+          <button
+            onClick={() => proyectarMenu(weekKey, semanasProyectar)}
+            className="flex-1 py-2 rounded-lg text-sm font-semibold"
+            style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+          >
+            Proyectar
+          </button>
+        </div>
+      </Card>
+
+      <Card style={{ background: PALETTE.mostaza, color: "#2A1B05" }}>
+        <div className="text-xs whitespace-pre-wrap mb-3 opacity-90 p-3 rounded-lg bg-black/5" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+          {mensaje}
+        </div>
+        <a
+          href={waLink(null, mensaje)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex items-center justify-center gap-2 text-center py-2 rounded-lg text-sm font-semibold"
+          style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+        >
+          <MessageCircle size={16} /> Enviar menú de esta semana por WhatsApp
+        </a>
+      </Card>
+    </div>
+  );
+}
+
+function TabTortas({ tortas, agregarTorta, toggleEntregado, quitarTorta }) {
+  const [cliente, setCliente] = useState("");
+  const [sabor, setSabor] = useState("");
+  const [pesoKg, setPesoKg] = useState("");
+  const [precioKg, setPrecioKg] = useState("");
+  const [conTupper, setConTupper] = useState(false);
+  const [precioTupper, setPrecioTupper] = useState("");
+  const [fechaEntrega, setFechaEntrega] = useState(todayISO());
+  const [busqueda, setBusqueda] = useState("");
+
+  const totalPendientes = tortas.filter((t) => !t.entregado).length;
+
+  const calcTotal = (t) => {
+    const base = (Number(t.pesoKg) || 0) * (Number(t.precioKg) || 0);
+    const extra = t.tupper ? Number(t.precioTupper) || 0 : 0;
+    return base + extra;
+  };
+
+  const ultimoPedidoCliente = useMemo(() => {
+    if (!cliente.trim()) return null;
+    const key = cliente.trim().toLowerCase();
+    const matches = tortas.filter((t) => t.cliente.trim().toLowerCase() === key);
+    if (matches.length === 0) return null;
+    return matches.slice().sort((a, b) => (a.fecha < b.fecha ? 1 : -1))[0];
+  }, [cliente, tortas]);
+
+  const tortasOrdenadas = tortas.slice().sort((a, b) => (a.fecha < b.fecha ? -1 : 1));
+  const tortasFiltradas = busqueda.trim()
+    ? tortasOrdenadas.filter((t) => t.cliente.trim().toLowerCase().includes(busqueda.trim().toLowerCase()))
+    : tortasOrdenadas;
+  const totalHistorialBusqueda = busqueda.trim() ? tortasFiltradas.reduce((s, t) => s + calcTotal(t), 0) : 0;
+
+  return (
+    <div>
+      <Card>
+        <div className="text-sm font-semibold mb-3">Nuevo pedido de torta</div>
+        <div className="grid grid-cols-2 gap-2">
+          <input value={cliente} onChange={(e) => setCliente(e.target.value)} placeholder="Cliente" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          {ultimoPedidoCliente && (
+            <div className="col-span-2 flex items-center justify-between text-xs px-3 py-2 rounded-lg" style={{ background: `${PALETTE.mostaza}33`, color: "#5A4109" }}>
+              <span>Último pedido de {cliente}: <b>{ultimoPedidoCliente.sabor}</b> ({fmtFecha(ultimoPedidoCliente.fecha)})</span>
+              <button onClick={() => setSabor(ultimoPedidoCliente.sabor)} className="underline shrink-0 ml-2">usar</button>
+            </div>
+          )}
+          <input value={sabor} onChange={(e) => setSabor(e.target.value)} placeholder="Sabor" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <input type="date" value={fechaEntrega} onChange={(e) => setFechaEntrega(e.target.value)} className="px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <input value={pesoKg} onChange={(e) => setPesoKg(e.target.value)} placeholder="Peso (kg)" inputMode="decimal" className="px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <input value={precioKg} onChange={(e) => setPrecioKg(e.target.value)} placeholder="Precio por kg" inputMode="decimal" className="px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <label className="flex items-center gap-2 text-sm px-1">
+            <input type="checkbox" checked={conTupper} onChange={(e) => setConTupper(e.target.checked)} /> Lleva tupper
+          </label>
+          {conTupper && (
+            <input value={precioTupper} onChange={(e) => setPrecioTupper(e.target.value)} placeholder="Cargo tupper" inputMode="decimal" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          )}
+        </div>
+        <button
+          onClick={() => {
+            if (!cliente.trim() || !sabor.trim()) return;
+            agregarTorta({ fecha: fechaEntrega, cliente, sabor, pesoKg, precioKg, tupper: conTupper, precioTupper });
+            setCliente(""); setSabor(""); setPesoKg(""); setPrecioKg(""); setConTupper(false); setPrecioTupper("");
+          }}
+          className="mt-3 w-full py-2 rounded-lg text-sm font-semibold"
+          style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+        >
+          Agregar pedido
+        </button>
+      </Card>
+
+      <Card>
+        <div className="text-sm font-semibold mb-2">Historial por cliente</div>
+        <input
+          value={busqueda}
+          onChange={(e) => setBusqueda(e.target.value)}
+          placeholder="Buscar por nombre de cliente…"
+          className="w-full px-3 py-2 rounded-lg text-sm bg-black/5"
+        />
+        {busqueda.trim() && (
+          <div className="text-xs mt-2 opacity-70">
+            {tortasFiltradas.length} pedido{tortasFiltradas.length === 1 ? "" : "s"} · {fmtMoneda(totalHistorialBusqueda)} pagado en total
+          </div>
+        )}
+      </Card>
+
+      <Card>
+        <div className="flex items-center justify-between mb-3">
+          <div className="text-sm font-semibold">
+            {busqueda.trim() ? `Pedidos de "${busqueda.trim()}"` : `Pedidos (${tortas.length})`}
+          </div>
+          {!busqueda.trim() && (
+            <span className="text-xs px-2 py-1 rounded-full" style={{ background: `${PALETTE.mostaza}33`, color: "#5A4109" }}>
+              Pendientes: {totalPendientes}
+            </span>
+          )}
+        </div>
+        <div className="space-y-2">
+          {tortasFiltradas.map((t) => (
+            <div key={t.id} className="flex items-center justify-between py-2 border-b border-black/5 last:border-0">
+              <div className="min-w-0">
+                <div className="text-sm font-medium truncate">{t.cliente} — {t.sabor}</div>
+                <div className="text-xs opacity-60">
+                  {fmtFecha(t.fecha)} · {t.pesoKg || 0}kg{t.tupper ? " + tupper" : ""} ·{" "}
+                  <span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{fmtMoneda(calcTotal(t))}</span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => toggleEntregado(t.id)}
+                  className="text-xs px-2 py-1 rounded-full"
+                  style={{ background: t.entregado ? "#0000000D" : PALETTE.mostaza, color: t.entregado ? PALETTE.cardText : "#2A1B05" }}
+                >
+                  {t.entregado ? "Entregado" : "Marcar entregado"}
+                </button>
+                <button onClick={() => quitarTorta(t.id)}><Trash2 size={15} style={{ color: PALETTE.vino }} /></button>
+              </div>
+            </div>
+          ))}
+          {tortasFiltradas.length === 0 && (
+            <div className="text-sm opacity-60">
+              {busqueda.trim() ? "No hay pedidos de ese cliente." : "Sin pedidos todavía."}
+            </div>
+          )}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function TabEventos({ trabajos, agregarTrabajo, toggleRealizado, quitarTrabajo }) {
+  const [tipo, setTipo] = useState("pinzas");
+  const [cliente, setCliente] = useState("");
+  const [fecha, setFecha] = useState(todayISO());
+  const [detalle, setDetalle] = useState("");
+  const [precio, setPrecio] = useState("");
+
+  const pendientes = trabajos.filter((t) => !t.realizado).length;
+
+  return (
+    <div>
+      <Card>
+        <div className="text-sm font-semibold mb-3">Nuevo trabajo</div>
+        <div className="flex gap-2 mb-2">
+          {Object.entries(TIPOS_TRABAJO).map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => setTipo(key)}
+              className="flex-1 text-xs py-2 rounded-lg flex items-center justify-center gap-1"
+              style={{ background: tipo === key ? PALETTE.vino : "#0000000D", color: tipo === key ? PALETTE.chalk : PALETTE.cardText }}
+            >
+              {key === "pinzas" ? <PartyPopper size={14} /> : <Sparkles size={14} />} {label}
+            </button>
+          ))}
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <input value={cliente} onChange={(e) => setCliente(e.target.value)} placeholder="Cliente" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} className="px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <input value={precio} onChange={(e) => setPrecio(e.target.value)} placeholder="Precio acordado" inputMode="decimal" className="px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <input value={detalle} onChange={(e) => setDetalle(e.target.value)} placeholder="Detalle (lugar, cantidad, etc.)" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
+        </div>
+        <button
+          onClick={() => {
+            if (!cliente.trim()) return;
+            agregarTrabajo(tipo, cliente, fecha, detalle, precio);
+            setCliente(""); setDetalle(""); setPrecio("");
+          }}
+          className="mt-3 w-full py-2 rounded-lg text-sm font-semibold"
+          style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+        >
+          Agregar trabajo
+        </button>
+      </Card>
+
+      <Card>
+        <div className="flex items-center justify-between mb-3">
+          <div className="text-sm font-semibold">Trabajos ({trabajos.length})</div>
+          <span className="text-xs px-2 py-1 rounded-full" style={{ background: `${PALETTE.mostaza}33`, color: "#5A4109" }}>
+            Pendientes: {pendientes}
+          </span>
+        </div>
+        <div className="space-y-2">
+          {trabajos
+            .slice()
+            .sort((a, b) => (a.fecha < b.fecha ? -1 : 1))
+            .map((t) => (
+              <div key={t.id} className="flex items-center justify-between py-2 border-b border-black/5 last:border-0">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium truncate">
+                    {t.cliente} · <span className="opacity-70">{TIPOS_TRABAJO[t.tipo]}</span>
+                  </div>
+                  <div className="text-xs opacity-60">
+                    {fmtFecha(t.fecha)}{t.detalle ? ` · ${t.detalle}` : ""} ·{" "}
+                    <span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{fmtMoneda(t.precio)}</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => toggleRealizado(t.id)}
+                    className="text-xs px-2 py-1 rounded-full"
+                    style={{ background: t.realizado ? "#0000000D" : PALETTE.mostaza, color: t.realizado ? PALETTE.cardText : "#2A1B05" }}
+                  >
+                    {t.realizado ? "Realizado" : "Marcar realizado"}
+                  </button>
+                  <button onClick={() => quitarTrabajo(t.id)}><Trash2 size={15} style={{ color: PALETTE.vino }} /></button>
+                </div>
+              </div>
+            ))}
+          {trabajos.length === 0 && <div className="text-sm opacity-60">Sin trabajos todavía.</div>}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function PagoForm({ onGuardar }) {
+  const [monto, setMonto] = useState("");
+  const [nota, setNota] = useState("");
+  const [fecha, setFecha] = useState(todayISO());
+  return (
+    <div className="flex gap-2 mt-2 flex-wrap">
+      <input
+        type="date"
+        value={fecha}
+        onChange={(e) => setFecha(e.target.value)}
+        className="px-3 py-2 rounded-lg text-sm bg-black/5"
+      />
+      <input
+        value={monto}
+        onChange={(e) => setMonto(e.target.value)}
+        placeholder="Monto"
+        inputMode="decimal"
+        className="w-28 px-3 py-2 rounded-lg text-sm bg-black/5"
+      />
+      <input
+        value={nota}
+        onChange={(e) => setNota(e.target.value)}
+        placeholder="Nota (opcional)"
+        className="flex-1 min-w-[100px] px-3 py-2 rounded-lg text-sm bg-black/5"
+      />
+      <button
+        onClick={() => { onGuardar(monto, nota, fecha); setMonto(""); setNota(""); }}
+        className="px-3 py-2 rounded-lg text-sm"
+        style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+      >
+        Guardar
+      </button>
+    </div>
+  );
+}
+
+function TabCuentas({ alumnos, cargos, pagos, registrarPago, quitarPago, pedidosCache, menus }) {
+  const [modo, setModo] = useState("semana");
+  const [ref, setRef] = useState(todayISO());
+  const [pagoAbierto, setPagoAbierto] = useState(null);
+  const [detalleAbierto, setDetalleAbierto] = useState(null);
+  const [historialAbierto, setHistorialAbierto] = useState(null);
+
+  const rango = modo === "semana" ? getWeekRange(ref) : getMonthRange(ref);
+  const irAnterior = () => setRef((r) => (modo === "semana" ? shiftWeek(r, -1) : shiftMonth(r, -1)));
+  const irSiguiente = () => setRef((r) => (modo === "semana" ? shiftWeek(r, 1) : shiftMonth(r, 1)));
+  const enRango = (fecha) => fecha >= rango.start && fecha <= rango.end;
+  const periodoLabel =
+    modo === "semana"
+      ? fmtRango(rango.start, rango.end)
+      : new Date(rango.start + "T12:00:00").toLocaleDateString("es-AR", { month: "long", year: "numeric" });
+  const etiquetaPeriodoDefault = modo === "semana" ? periodoLabel : nombreMes(rango.start);
+
+  const filasAlumnos = useMemo(() => {
+    return alumnos.map((a) => {
+      const cargosAlumno = cargos.filter((c) => c.tipo === "comedor" && c.alumnoId === a.id);
+      const pagosAlumno = pagos.filter((p) => p.alumnoId === a.id);
+      const cargosPeriodo = cargosAlumno.filter((c) => enRango(c.fecha));
+      const pagosPeriodo = pagosAlumno.filter((p) => enRango(p.fecha));
+      const construirItem = (c) => {
+        const idx = pedidosCache[c.fecha]?.elecciones?.[a.id];
+        const diaK = diaKeyFromISO(c.fecha);
+        const nombreOpcion = typeof idx === "number" ? menuParaSemana(menus, getWeekRange(c.fecha).start)[diaK]?.[idx]?.nombre || "Comida" : "Comida";
+        return { fecha: c.fecha, nombreOpcion, monto: c.monto };
+      };
+      const itemsPeriodo = cargosPeriodo.slice().sort((x, y) => (x.fecha < y.fecha ? -1 : 1)).map(construirItem);
+      const itemsTotal = cargosAlumno.slice().sort((x, y) => (x.fecha < y.fecha ? -1 : 1)).map(construirItem);
+      const comidasPeriodo = cargosPeriodo.length;
+      const cargoPeriodo = cargosPeriodo.reduce((s, c) => s + c.monto, 0);
+      const pagoPeriodo = pagosPeriodo.reduce((s, p) => s + p.monto, 0);
+      const cargosAntes = cargosAlumno.filter((c) => c.fecha < rango.start);
+      const pagosAntes = pagosAlumno.filter((p) => p.fecha < rango.start);
+      const saldoAnterior = cargosAntes.reduce((s, c) => s + c.monto, 0) - pagosAntes.reduce((s, p) => s + p.monto, 0);
+      const saldoTotal = cargosAlumno.reduce((s, c) => s + c.monto, 0) - pagosAlumno.reduce((s, p) => s + p.monto, 0);
+      let comidasExtracto = comidasPeriodo;
+      let etiquetaPeriodoExtracto = etiquetaPeriodoDefault;
+      if (saldoAnterior !== 0 && cargosAlumno.length > 0) {
+        // Hay deuda (o favor) de antes del período seleccionado: en vez de mostrar
+        // solo el período actual, el extracto muestra el rango real completo de comidas.
+        try {
+          const ordenados = cargosAlumno.slice().sort((x, y) => (x.fecha < y.fecha ? -1 : 1));
+          comidasExtracto = cargosAlumno.length;
+          etiquetaPeriodoExtracto = etiquetaPeriodoComidas(ordenados[0].fecha, ordenados[ordenados.length - 1].fecha);
+        } catch (e) {
+          comidasExtracto = comidasPeriodo;
+          etiquetaPeriodoExtracto = etiquetaPeriodoDefault;
+        }
+      }
+      return { key: `alumno:${a.id}`, nombre: a.nombre, comidasPeriodo, cargoPeriodo, pagoPeriodo, pagosPeriodo, pagosAlumno, saldoAnterior, saldoTotal, comidasExtracto, etiquetaPeriodoExtracto, itemsPeriodo, itemsTotal, ref: a };
+    });
+  }, [alumnos, cargos, pagos, pedidosCache, menus, rango.start, rango.end, etiquetaPeriodoDefault]);
+
+  const filasClientes = useMemo(() => {
+    const esCliente = (c) => c.tipo === "pinzas" || c.tipo === "eventos" || c.tipo === "tortas" || c.tipo === "ocasional";
+    const nombres = new Map();
+    cargos.forEach((c) => {
+      if (esCliente(c)) {
+        const key = c.cliente.trim().toLowerCase();
+        if (!nombres.has(key)) nombres.set(key, c.cliente.trim());
+      }
+    });
+    return Array.from(nombres.entries()).map(([key, nombre]) => {
+      const cargosCliente = cargos
+        .filter((c) => esCliente(c) && c.cliente.trim().toLowerCase() === key)
+        .slice()
+        .sort((a, b) => (a.fecha < b.fecha ? -1 : 1));
+      const pagosCliente = pagos.filter((p) => p.cliente && p.cliente.trim().toLowerCase() === key);
+      const cargoTotal = cargosCliente.reduce((s, c) => s + c.monto, 0);
+      const pagoTotal = pagosCliente.reduce((s, p) => s + p.monto, 0);
+      const saldoTotal = cargoTotal - pagoTotal;
+      return { key: `cliente:${key}`, nombre, cargoTotal, pagoTotal, pagosCliente, saldoTotal, trabajos: cargosCliente };
+    });
+  }, [cargos, pagos]);
+
+  const totalesComedorPeriodo = filasAlumnos.reduce(
+    (acc, f) => ({ cargo: acc.cargo + f.cargoPeriodo, pago: acc.pago + f.pagoPeriodo }),
+    { cargo: 0, pago: 0 }
+  );
+  const deudaTotal =
+    filasAlumnos.reduce((s, f) => s + Math.max(0, f.saldoTotal), 0) +
+    filasClientes.reduce((s, f) => s + Math.max(0, f.saldoTotal), 0);
+
+  return (
+    <div>
+      <Card>
+        <div className="flex items-center justify-between mb-1">
+          <div className="flex gap-2">
+            <button
+              onClick={() => setModo("semana")}
+              className="text-xs px-3 py-1.5 rounded-full"
+              style={{ background: modo === "semana" ? PALETTE.vino : "#0000000D", color: modo === "semana" ? PALETTE.chalk : PALETTE.cardText }}
+            >
+              Semana
+            </button>
+            <button
+              onClick={() => setModo("mes")}
+              className="text-xs px-3 py-1.5 rounded-full"
+              style={{ background: modo === "mes" ? PALETTE.vino : "#0000000D", color: modo === "mes" ? PALETTE.chalk : PALETTE.cardText }}
+            >
+              Mes
+            </button>
+          </div>
+          <div className="flex items-center gap-1">
+            <button onClick={irAnterior}><ChevronLeft size={18} /></button>
+            <span className="text-xs w-32 text-center capitalize">{periodoLabel}</span>
+            <button onClick={irSiguiente}><ChevronRight size={18} /></button>
+          </div>
+        </div>
+        <div className="text-[10px] opacity-60 mt-1">La semana/mes de arriba aplica solo al comedor — pizza napolitana y eventos se muestran siempre completos, porque son trabajos puntuales.</div>
+        <div className="flex flex-wrap gap-2 text-xs mt-3">
+          <span className="px-2 py-1 rounded-full" style={{ background: `${PALETTE.mostaza}33`, color: "#5A4109" }}>
+            A cobrar del comedor en el período: <b>{fmtMoneda(totalesComedorPeriodo.cargo)}</b>
+          </span>
+          <span className="px-2 py-1 rounded-full bg-black/5">
+            Cobrado del comedor en el período: <b>{fmtMoneda(totalesComedorPeriodo.pago)}</b>
+          </span>
+          <span className="px-2 py-1 rounded-full" style={{ background: `${PALETTE.vino}1A`, color: PALETTE.vino }}>
+            Deuda total pendiente (todo): <b>{fmtMoneda(deudaTotal)}</b>
+          </span>
+        </div>
+      </Card>
+
+      <Card>
+        <div className="text-sm font-semibold mb-3">Comedor — estado por alumno</div>
+        <div className="space-y-3">
+          {filasAlumnos.map((f) => {
+            const mensaje = intentar(
+              () => construirMensajeExtractoAlumno(f.nombre, f.etiquetaPeriodoExtracto, f.comidasExtracto, f.pagosAlumno.reduce((s, p) => s + p.monto, 0), f.saldoTotal),
+              `📋 *Extracto — ${f.nombre}*\n\nTotal: ${fmtMoneda(f.saldoTotal)}`
+            );
+            const historialVisible = historialAbierto === f.key;
+            return (
+              <div key={f.key} className="border-b border-black/5 last:border-0 pb-3">
+                <div className="flex items-center justify-between">
+                  <button className="text-left" onClick={() => setHistorialAbierto(historialVisible ? null : f.key)}>
+                    <div className="text-sm font-medium underline decoration-dotted">{f.nombre}</div>
+                    <div className="text-xs opacity-60">
+                      {f.comidasPeriodo} comida{f.comidasPeriodo === 1 ? "" : "s"} · {fmtMoneda(f.cargoPeriodo)} cargado · {fmtMoneda(f.pagoPeriodo)} pagado en el período
+                    </div>
+                  </button>
+                  <div className="text-right">
+                    <div className="text-sm font-semibold" style={{ color: f.saldoTotal > 0 ? PALETTE.vino : f.saldoTotal < 0 ? "#2E6B3E" : PALETTE.cardText }}>
+                      {f.saldoTotal > 0 ? `Debe ${fmtMoneda(f.saldoTotal)}` : f.saldoTotal < 0 ? `A favor ${fmtMoneda(-f.saldoTotal)}` : "Al día"}
+                    </div>
+                    <div className="flex gap-2 justify-end">
+                      <button onClick={() => setHistorialAbierto(historialVisible ? null : f.key)} className="text-xs underline opacity-70">
+                        Detalle
+                      </button>
+                      <button onClick={() => setPagoAbierto(pagoAbierto === f.key ? null : f.key)} className="text-xs underline opacity-70">
+                        Pago
+                      </button>
+                      <a href={waLink(f.ref.telefono, mensaje)} target="_blank" rel="noopener noreferrer" className="text-xs underline opacity-70">
+                        Extracto
+                      </a>
+                    </div>
+                  </div>
+                </div>
+                {historialVisible && (
+                  <div className="mt-2 space-y-1">
+                    {f.itemsTotal.length === 0 && <div className="text-xs opacity-60">Sin comidas registradas todavía.</div>}
+                    {f.itemsTotal.map((it, i) => (
+                      <div key={i} className="text-xs opacity-70 flex justify-between">
+                        <span>{fmtFechaCorta(it.fecha)} — {it.nombreOpcion}</span>
+                        <span>{fmtMoneda(it.monto)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {pagoAbierto === f.key && (
+                  <PagoForm
+                    onGuardar={(monto, nota, fechaPago) => {
+                      registrarPago({ alumnoId: f.ref.id, monto, fecha: fechaPago, nota });
+                      setPagoAbierto(null);
+                    }}
+                  />
+                )}
+              </div>
+            );
+          })}
+          {filasAlumnos.length === 0 && <div className="text-sm opacity-60">Sin alumnos cargados.</div>}
+        </div>
+      </Card>
+
+      <Card>
+        <div className="text-sm font-semibold mb-3">Ocasionales, tortas, pizza napolitana y eventos — estado por cliente</div>
+        <div className="space-y-3">
+          {filasClientes.map((f) => {
+            const mensaje = intentar(
+              () => construirMensajeExtractoCliente(f.nombre, f.trabajos.length, f.pagoTotal, f.saldoTotal),
+              `📋 *Extracto — ${f.nombre}*\n\nTotal: ${fmtMoneda(f.saldoTotal)}`
+            );
+            const detalleVisible = detalleAbierto === f.key;
+            return (
+              <div key={f.key} className="border-b border-black/5 last:border-0 pb-3">
+                <div className="flex items-center justify-between">
+                  <button className="text-left min-w-0" onClick={() => setDetalleAbierto(detalleVisible ? null : f.key)}>
+                    <div className="text-sm font-medium truncate underline decoration-dotted">{f.nombre}</div>
+                    <div className="text-xs opacity-60">
+                      {f.trabajos.length} trabajo{f.trabajos.length === 1 ? "" : "s"} · {fmtMoneda(f.cargoTotal)} en total · {fmtMoneda(f.pagoTotal)} pagado
+                    </div>
+                  </button>
+                  <div className="text-right shrink-0">
+                    <div className="text-sm font-semibold" style={{ color: f.saldoTotal > 0 ? PALETTE.vino : f.saldoTotal < 0 ? "#2E6B3E" : PALETTE.cardText }}>
+                      {f.saldoTotal > 0 ? `Debe ${fmtMoneda(f.saldoTotal)}` : f.saldoTotal < 0 ? `A favor ${fmtMoneda(-f.saldoTotal)}` : "Al día"}
+                    </div>
+                    <div className="flex gap-2 justify-end flex-wrap">
+                      <button onClick={() => setDetalleAbierto(detalleVisible ? null : f.key)} className="text-xs underline opacity-70">
+                        Detalle
+                      </button>
+                      <button onClick={() => setPagoAbierto(pagoAbierto === f.key ? null : f.key)} className="text-xs underline opacity-70">
+                        Pago
+                      </button>
+                      <a href={waLink(null, mensaje)} target="_blank" rel="noopener noreferrer" className="text-xs underline opacity-70">
+                        Extracto
+                      </a>
+                    </div>
+                  </div>
+                </div>
+                {detalleVisible && (
+                  <div className="mt-2 space-y-1">
+                    {f.trabajos.map((t) => (
+                      <div key={t.id} className="text-xs opacity-70 flex justify-between">
+                        <span>{fmtFechaCorta(t.fecha)} — {TIPO_CARGO_LABEL[t.tipo] || t.tipo}{t.detalle ? ` (${t.detalle})` : ""}</span>
+                        <span>{fmtMoneda(t.monto)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {pagoAbierto === f.key && (
+                  <PagoForm
+                    onGuardar={(monto, nota, fechaPago) => {
+                      registrarPago({ cliente: f.nombre, monto, fecha: fechaPago, nota });
+                      setPagoAbierto(null);
+                    }}
+                  />
+                )}
+              </div>
+            );
+          })}
+          {filasClientes.length === 0 && <div className="text-sm opacity-60">Todavía no hay ocasionales, tortas, pizza napolitana o eventos cargados.</div>}
+        </div>
+      </Card>
+    </div>
+  );
+}
