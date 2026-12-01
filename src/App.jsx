@@ -844,7 +844,7 @@ function TabHoy({ fecha, setFecha, esFinde, diaKey, opcionesHoy, alumnos, pedido
 
   return (
     <div>
-      <Card style={{ background: PALETTE.mostaza, color: "#2A1B05" }}>
+      <Card style={{ background: PALETTE.mostaza, color: "#2A1B05", position: "sticky", top: 0, zIndex: 20, boxShadow: "0 6px 14px rgba(0,0,0,0.35)" }}>
         <div className="flex items-center justify-between mb-2">
           <input
             type="date"
@@ -864,7 +864,7 @@ function TabHoy({ fecha, setFecha, esFinde, diaKey, opcionesHoy, alumnos, pedido
         ) : (
           <ul className="space-y-1">
             {opcionesHoy.map((op, i) => (
-              <li key={i} style={{ fontFamily: "'Caveat', cursive" }} className="text-2xl leading-tight flex items-baseline gap-2">
+              <li key={i} style={{ fontFamily: "'Caveat', cursive" }} className="text-xl leading-tight flex items-baseline gap-2">
                 <span>{i + 1}. {op.nombre}</span>
                 <span className="text-sm font-sans opacity-70">{fmtMoneda(op.precio)}</span>
               </li>
@@ -981,6 +981,7 @@ function TabHoy({ fecha, setFecha, esFinde, diaKey, opcionesHoy, alumnos, pedido
 }
 
 function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, actualizarEleccionFecha, loading }) {
+  const [verMenu, setVerMenu] = useState(true);
   const rango = getWeekRange(semanaRef);
   const weekDates = DIAS.map((_, i) => addDays(rango.start, i));
   const irAnterior = () => setSemanaRef((r) => shiftWeek(r, -1));
@@ -997,6 +998,33 @@ function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, ac
         <div className="text-xs opacity-60 mt-2">
           Cargá de una vez lo que cada chico/a contó que va a comer esta semana (los números son las opciones del menú de ese día, X = ausente).
         </div>
+      </Card>
+      <Card style={{ background: PALETTE.mostaza, color: "#2A1B05", position: "sticky", top: 0, zIndex: 20, boxShadow: "0 6px 14px rgba(0,0,0,0.35)", padding: "10px 14px" }}>
+        <button onClick={() => setVerMenu(!verMenu)} className="w-full flex items-center justify-between text-sm font-semibold">
+          <span>Menú de la semana (referencia)</span>
+          <span className="text-xs underline">{verMenu ? "Ocultar" : "Mostrar"}</span>
+        </button>
+        {verMenu && (
+          <div className="mt-2 space-y-1.5 overflow-y-auto" style={{ maxHeight: "38vh" }}>
+            {DIAS.map((dia) => {
+              const ops = plantilla[dia] || [];
+              return (
+                <div key={dia} className="text-xs leading-snug">
+                  <b>{DIA_LABEL[dia]}:</b>{" "}
+                  {ops.length === 0 ? (
+                    <span className="opacity-70">sin menú</span>
+                  ) : (
+                    ops.map((op, i) => (
+                      <span key={i} className="mr-2 inline-block">
+                        <b>{i + 1}</b> {op.nombre}
+                      </span>
+                    ))
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </Card>
       <Card>
         {loading ? (
