@@ -27,6 +27,10 @@ export default function PedidoForm() {
   const [plantilla, setPlantilla] = useState(null);
   const [elecciones, setElecciones] = useState({}); // dia -> { idx, nombre } | { ausente: true }
   const [enviando, setEnviando] = useState(false);
+  const [nombreNuevo, setNombreNuevo] = useState("");
+  const [telNuevo, setTelNuevo] = useState("");
+  const [claveEnvio] = useState(() => Math.random().toString(36).slice(2, 10));
+  const general = token === "nuevo";
 
   const rango = /^\d{4}-\d{2}-\d{2}$/.test(semana) ? getWeekRange(semana) : null;
   const semanaValida = rango && rango.start === semana;
@@ -36,6 +40,14 @@ export default function PedidoForm() {
       if (!semanaValida || !token) {
         setMensajeError("Este link no es válido. Pedile a Ale que te lo envíe de nuevo.");
         setEstado("error");
+        return;
+      }
+      if (general) {
+        // Link general: no identifica a nadie, solo muestra el menú; el nombre se pide al final.
+        const menusG = await leer("menus-semanales");
+        setAlumno({ nombre: "", id: null });
+        setPlantilla(menuParaSemana(menusG || {}, semana));
+        setEstado("form");
         return;
       }
       const [alumnos, menus, previo, extras] = await Promise.all([
@@ -82,12 +94,14 @@ export default function PedidoForm() {
         tipo: "pedidoweb",
         token,
         alumnoId: alumno.id || null,
+        ...(general ? { nombreNuevo: nombreNuevo.trim(), telefonoNuevo: telNuevo.trim() } : {}),
         semana,
         elecciones: soloDiasValidos,
         enviado: new Date().toISOString(),
         estado: "pendiente",
       };
-      await window.storage.set(`pedidoweb:${semana}:${token}`, JSON.stringify(valor), false);
+      const claveGuardado = general ? `pedidoweb:${semana}:nuevo-${claveEnvio}` : `pedidoweb:${semana}:${token}`;
+      await window.storage.set(claveGuardado, JSON.stringify(valor), false);
       setEstado("enviado");
     } catch (e) {
       setMensajeError("No se pudo enviar. Revisá tu conexión e intentá de nuevo.");
@@ -138,7 +152,7 @@ export default function PedidoForm() {
           <div className="flex justify-center mb-2"><Check size={36} style={{ color: PALETTE.vino }} /></div>
           <div className="text-lg font-semibold mb-1">¡Listo, pedido enviado!</div>
           <div className="text-sm opacity-80">
-            Ale ya recibió lo que elegiste para {alumno.nombre}. Si te equivocaste, podés volver a abrir el link y cambiarlo.
+            Ale ya recibió lo que elegiste{general ? "" : ` para ${alumno.nombre}`}. Si te equivocaste, podés tocar «Volver a editar» y enviarlo de nuevo.
           </div>
           <button onClick={() => setEstado("form")} className="mt-4 text-sm underline">
             Volver a editar
@@ -151,7 +165,7 @@ export default function PedidoForm() {
   return (
     <Contenedor>
       <div className="p-4 rounded-2xl mb-4" style={{ background: PALETTE.mostaza, color: "#2A1B05" }}>
-        <div className="text-base font-semibold">Menú para {alumno.nombre}</div>
+        <div className="text-base font-semibold">{general ? "Menú de la semana" : `Menú para ${alumno.nombre}`}</div>
         <div className="text-sm capitalize">Semana: {fmtRango(rango.start, rango.end)}</div>
         <div className="text-xs mt-1 opacity-80">Tocá una opción por cada día. Si no viene, tocá «No viene».</div>
       </div>
@@ -214,14 +228,32 @@ export default function PedidoForm() {
 
       {diasConMenu.length > 0 && (
         <>
+          {general && (
+            <div className="p-4 rounded-2xl mb-3" style={{ background: PALETTE.card, color: PALETTE.cardText }}>
+              <div className="text-sm font-semibold mb-2">¿Para quién es?</div>
+              <input
+                value={nombreNuevo}
+                onChange={(e) => setNombreNuevo(e.target.value)}
+                placeholder="Nombre de quien va a comer"
+                className="w-full px-3 py-3 rounded-xl text-sm bg-black/5 mb-2"
+              />
+              <input
+                value={telNuevo}
+                onChange={(e) => setTelNuevo(e.target.value)}
+                placeholder="Tu WhatsApp (opcional, para avisarte)"
+                inputMode="tel"
+                className="w-full px-3 py-3 rounded-xl text-sm bg-black/5"
+              />
+            </div>
+          )}
           {mensajeError && <div className="text-sm mb-2" style={{ color: PALETTE.mostaza }}>{mensajeError}</div>}
           <button
             onClick={enviar}
-            disabled={enviando || respondidos === 0}
+            disabled={enviando || respondidos === 0 || (general && !nombreNuevo.trim())}
             className="w-full py-3 rounded-xl text-base font-semibold"
-            style={{ background: PALETTE.mostaza, color: "#2A1B05", opacity: enviando || respondidos === 0 ? 0.5 : 1 }}
+            style={{ background: PALETTE.mostaza, color: "#2A1B05", opacity: enviando || respondidos === 0 || (general && !nombreNuevo.trim()) ? 0.5 : 1 }}
           >
-            {enviando ? "Enviando…" : `Enviar pedido (${respondidos} de ${diasConMenu.length} días)`}
+            {enviando ? "Enviando…" : general && !nombreNuevo.trim() ? "Escribí el nombre para enviar" : `Enviar pedido (${respondidos} de ${diasConMenu.length} días)`}
           </button>
         </>
       )}

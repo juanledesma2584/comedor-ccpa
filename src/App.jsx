@@ -770,6 +770,7 @@ export default function ComedorApp() {
                 pedidosWeb={pedidosWeb}
                 clientesExtra={clientesExtra}
                 agregarOcasionalFecha={agregarOcasionalFecha}
+                guardarClienteExtra={guardarClienteExtra}
                 refrescarPedidosWeb={cargarPedidosWeb}
                 marcarPedidoWeb={marcarPedidoWeb}
                 loading={DIAS.some((_, i) => !pedidosCache[addDays(getWeekRange(semanaRef).start, i)])}
@@ -1054,7 +1055,7 @@ function TabHoy({ fecha, setFecha, esFinde, diaKey, opcionesHoy, alumnos, pedido
   );
 }
 
-function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, actualizarEleccionFecha, clientesExtra, agregarOcasionalFecha, refrescar, marcar }) {
+function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, actualizarEleccionFecha, clientesExtra, agregarOcasionalFecha, guardarClienteExtra, refrescar, marcar }) {
   const [aplicando, setAplicando] = useState(null);
   const pendientes = pedidos.filter((p) => p.estado === "pendiente");
   const hechos = pedidos.filter((p) => p.estado !== "pendiente");
@@ -1073,10 +1074,21 @@ function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, 
   // Contacto de prueba (no es alumno): se identifica por el token guardado en la libreta de clientes
   const buscarProspecto = (p) => Object.values(clientesExtra || {}).find((x) => x.token && x.token === p.token);
 
+  // Pedido del link general: la persona escribió su nombre (y opcionalmente su WhatsApp)
+  const esGeneral = (p) => p.token === "nuevo" || !!p.nombreNuevo;
+
   const aprobar = async (p) => {
-    const a = buscarAlumno(p);
-    const prospecto = a ? null : buscarProspecto(p);
+    const a = esGeneral(p) ? null : buscarAlumno(p);
+    const prospecto = esGeneral(p)
+      ? { nombre: (p.nombreNuevo || "").trim() || "Contacto nuevo", telefono: p.telefonoNuevo || "" }
+      : a ? null : buscarProspecto(p);
     if (!a && !prospecto) return;
+    if (esGeneral(p) && p.nombreNuevo) {
+      // Queda anotado en Clientes como contacto de prueba, para el seguimiento
+      const k = claveCliente(prospecto.nombre);
+      const previo = (clientesExtra || {})[k] || {};
+      guardarClienteExtra(k, { ...previo, nombre: previo.nombre || prospecto.nombre, telefono: previo.telefono || prospecto.telefono, prospecto: true, menuEnviado: previo.menuEnviado || todayISO() });
+    }
     setAplicando(p.key);
     for (let i = 0; i < DIAS.length; i++) {
       const dia = DIAS[i];
@@ -1100,8 +1112,11 @@ function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, 
       {pendientes.length === 0 && <div className="text-xs opacity-60">No hay pedidos nuevos para esta semana.</div>}
       <div className="space-y-3">
         {pendientes.map((p) => {
-          const a = buscarAlumno(p);
-          const prospecto = a ? null : buscarProspecto(p);
+          const general = esGeneral(p);
+          const a = general ? null : buscarAlumno(p);
+          const prospecto = general
+            ? { nombre: (p.nombreNuevo || "").trim() || "Contacto nuevo", telefono: p.telefonoNuevo || "" }
+            : a ? null : buscarProspecto(p);
           let pisa = false;
           let menuCambio = false;
           const lineas = DIAS.map((dia, i) => {
@@ -1121,7 +1136,8 @@ function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, 
             <div key={p.key} className="p-3 rounded-xl bg-black/5">
               <div className="text-sm font-medium">
                 {a ? a.nombre : prospecto ? prospecto.nombre : "Alumno no encontrado"}
-                {prospecto && <span className="text-xs opacity-60"> · contacto de prueba (se carga como comida ocasional)</span>}
+                {prospecto && <span className="text-xs opacity-60"> · {general ? "contacto nuevo" : "contacto de prueba"} (se carga como comida ocasional)</span>}
+                {general && prospecto.telefono && <div className="text-xs opacity-60">WhatsApp: {prospecto.telefono}</div>}
               </div>
               <div className="mt-1 space-y-0.5">{lineas}</div>
               {pisa && <div className="text-xs mt-1 font-semibold" style={{ color: PALETTE.vino }}>⚠ Cambia lo que ya estaba cargado en la grilla.</div>}
@@ -1150,7 +1166,7 @@ function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, 
   );
 }
 
-function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, actualizarEleccionFecha, pedidosWeb, clientesExtra, agregarOcasionalFecha, refrescarPedidosWeb, marcarPedidoWeb, loading }) {
+function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, actualizarEleccionFecha, pedidosWeb, clientesExtra, agregarOcasionalFecha, guardarClienteExtra, refrescarPedidosWeb, marcarPedidoWeb, loading }) {
   const [verMenu, setVerMenu] = useState(true);
   const rango = getWeekRange(semanaRef);
   const weekDates = DIAS.map((_, i) => addDays(rango.start, i));
@@ -1178,6 +1194,7 @@ function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, ac
         actualizarEleccionFecha={actualizarEleccionFecha}
         clientesExtra={clientesExtra}
         agregarOcasionalFecha={agregarOcasionalFecha}
+        guardarClienteExtra={guardarClienteExtra}
         refrescar={refrescarPedidosWeb}
         marcar={marcarPedidoWeb}
       />
@@ -1353,6 +1370,10 @@ function TabMenu({ alumnos, clientesExtra, guardarClienteExtra, menus, actualiza
   const plantilla = menuParaSemana(menus, weekKey);
   const esPropia = !!menus[weekKey];
   const mensaje = construirMensajeMenu(plantilla, rango);
+  // Link general (sin identificar a nadie): la persona escribe su nombre al final del formulario.
+  const linkGeneral = `${window.location.origin}/?pedido=1&s=${weekKey}&t=nuevo`;
+  const cuerpoMenu = mensaje.replace(/Avisame qué elige tu hijo\/a para cada día 🙂$/, "").trim();
+  const mensajeGeneral = cuerpoMenu.replace(/\n\n/, `\nElegí lo que querés pedir y poné el nombre de quien va a comer entrando acá 👇\n${linkGeneral}\n\n`);
   // Cada contacto de prueba tiene su propio link (token) para marcar lo que quiere probar.
   const claveP = claveCliente(pruebaNombre.trim() || pruebaTel.trim());
   const tokenPrueba = (clientesExtra && clientesExtra[claveP] && clientesExtra[claveP].token) || pruebaToken;
@@ -1497,11 +1518,15 @@ function TabMenu({ alumnos, clientesExtra, guardarClienteExtra, menus, actualiza
       </Card>
 
       <Card style={{ background: PALETTE.mostaza, color: "#2A1B05" }}>
+        <div className="text-sm font-semibold mb-1">Menú general con link (para cualquier persona)</div>
+        <div className="text-xs mb-3 opacity-80">
+          Sirve para mandar a un contacto nuevo o a un grupo. La persona entra al link, marca lo que quiere y escribe al final el nombre de quien va a comer; el pedido te llega a «Vista semanal» para aprobarlo.
+        </div>
         <div className="text-xs whitespace-pre-wrap mb-3 opacity-90 p-3 rounded-lg bg-black/5" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
-          {mensaje}
+          {mensajeGeneral}
         </div>
         <a
-          href={waLink(null, mensaje)}
+          href={waLink(null, mensajeGeneral)}
           target="_blank"
           rel="noopener noreferrer"
           className="flex items-center justify-center gap-2 text-center py-2 rounded-lg text-sm font-semibold"
