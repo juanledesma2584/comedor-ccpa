@@ -776,7 +776,7 @@ export default function ComedorApp() {
         )}
         {tab === "alumnos" && <TabAlumnos alumnos={alumnos} agregarAlumno={agregarAlumno} quitarAlumno={quitarAlumno} editarAlumno={editarAlumno} />}
         {tab === "menu" && (
-          <TabMenu alumnos={alumnos} menus={menus} actualizarPlantilla={actualizarPlantilla} agregarOpcion={agregarOpcion} quitarOpcion={quitarOpcion} proyectarMenu={proyectarMenu} />
+          <TabMenu alumnos={alumnos} guardarClienteExtra={guardarClienteExtra} menus={menus} actualizarPlantilla={actualizarPlantilla} agregarOpcion={agregarOpcion} quitarOpcion={quitarOpcion} proyectarMenu={proyectarMenu} />
         )}
         {tab === "tortas" && <TabTortas tortas={tortas} pagos={pagos} agregarTorta={agregarTorta} toggleEntregado={toggleEntregado} quitarTorta={quitarTorta} />}
         {tab === "eventos" && (
@@ -790,6 +790,7 @@ export default function ComedorApp() {
             extras={clientesExtra}
             guardarExtra={guardarClienteExtra}
             quitarExtra={quitarClienteExtra}
+            pasarAAlumno={agregarAlumno}
           />
         )}
         {tab === "cuentas" && (
@@ -1325,14 +1326,24 @@ function TabAlumnos({ alumnos, agregarAlumno, quitarAlumno, editarAlumno }) {
   );
 }
 
-function TabMenu({ alumnos, menus, actualizarPlantilla, agregarOpcion, quitarOpcion, proyectarMenu }) {
+function TabMenu({ alumnos, guardarClienteExtra, menus, actualizarPlantilla, agregarOpcion, quitarOpcion, proyectarMenu }) {
   const [semanaRef, setSemanaRef] = useState(semanaPorDefectoEnvio());
   const [semanasProyectar, setSemanasProyectar] = useState(4);
+  const [pruebaNombre, setPruebaNombre] = useState("");
+  const [pruebaTel, setPruebaTel] = useState("");
   const rango = getWeekRange(semanaRef);
   const weekKey = rango.start;
   const plantilla = menuParaSemana(menus, weekKey);
   const esPropia = !!menus[weekKey];
   const mensaje = construirMensajeMenu(plantilla, rango);
+  const mensajePrueba = `${mensaje.replace(/Avisame qué elige tu hijo\/a para cada día 🙂$/, "").trim()}\n\nSi te gusta y querés probar, avisame y te anoto 🙂`;
+  const enviarPrueba = () => {
+    const nombre = pruebaNombre.trim();
+    const tel = pruebaTel.trim();
+    if (!nombre && !tel) return;
+    // Se agenda como contacto "de prueba" para el seguimiento; no es alumno ni genera cargos.
+    guardarClienteExtra(claveCliente(nombre || tel), { nombre: nombre || tel, telefono: tel, prospecto: true, menuEnviado: todayISO() });
+  };
 
   return (
     <div>
@@ -1410,6 +1421,28 @@ function TabMenu({ alumnos, menus, actualizarPlantilla, agregarOpcion, quitarOpc
             Proyectar
           </button>
         </div>
+      </Card>
+
+      <Card>
+        <div className="text-sm font-semibold mb-1">Enviar el menú a alguien nuevo (para que lo pruebe)</div>
+        <div className="text-xs opacity-60 mb-3">
+          No hace falta cargarlo como alumno. Se envía el menú de esta semana y queda anotado en «Clientes» como contacto de prueba, para hacerle seguimiento. Si después se suma, lo pasás a alumno con un toque.
+        </div>
+        <div className="flex gap-2 mb-2">
+          <input value={pruebaNombre} onChange={(e) => setPruebaNombre(e.target.value)} placeholder="Nombre (opcional)" className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <input value={pruebaTel} onChange={(e) => setPruebaTel(e.target.value)} placeholder="Teléfono" inputMode="tel" className="w-36 px-3 py-2 rounded-lg text-sm bg-black/5" />
+        </div>
+        <a
+          href={waLink(pruebaTel, mensajePrueba)}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={enviarPrueba}
+          className="flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-semibold"
+          style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+        >
+          <MessageCircle size={16} /> Enviar menú de esta semana
+        </a>
+        <div className="text-[11px] opacity-60 mt-2">Si no escribís teléfono, WhatsApp te deja elegir el contacto.</div>
       </Card>
 
       <Card>
@@ -2270,7 +2303,7 @@ function FichaCliente({ cliente, extra, onGuardar, onQuitar, esManualSinPedidos 
   );
 }
 
-function TabClientes({ cargos, tortas, alumnos, extras, guardarExtra, quitarExtra }) {
+function TabClientes({ cargos, tortas, alumnos, extras, guardarExtra, quitarExtra, pasarAAlumno }) {
   const [busqueda, setBusqueda] = useState("");
   const [filtro, setFiltro] = useState("todos");
   const [abierto, setAbierto] = useState(null);
@@ -2329,6 +2362,8 @@ function TabClientes({ cargos, tortas, alumnos, extras, guardarExtra, quitarExtr
         notas: ex.notas || "",
         ultimoContacto: ex.ultimoContacto || null,
         manualSinPedidos: !!ex.nombre && cl.pedidos.length === 0 && !cl.tipos.has("comedor"),
+        prospecto: !!ex.prospecto,
+        menuEnviado: ex.menuEnviado || null,
       };
     });
   }, [cargos, tortas, alumnos, extras]);
@@ -2466,7 +2501,9 @@ function TabClientes({ cargos, tortas, alumnos, extras, guardarExtra, quitarExtr
                   <div className="min-w-0">
                     <div className="text-sm font-medium truncate">{cl.nombre}</div>
                     <div className="text-xs opacity-60">
-                      {[...cl.tipos].map((t) => ({ tortas: "Tortas", pinzas: "Pizza", eventos: "Eventos", comedor: "Comedor" }[t])).join(" · ") || "Sin pedidos aún"}
+                      {cl.prospecto && cl.pedidos.length === 0 && !cl.tipos.has("comedor")
+                        ? `Prueba de menú · enviado ${fmtFechaCorta(cl.menuEnviado || hoy)}`
+                        : [...cl.tipos].map((t) => ({ tortas: "Tortas", pinzas: "Pizza", eventos: "Eventos", comedor: "Comedor" }[t])).join(" · ") || "Sin pedidos aún"}
                       {cl.ultimo ? ` · último ${fmtFechaCorta(cl.ultimo)}` : ""}
                     </div>
                   </div>
@@ -2485,6 +2522,18 @@ function TabClientes({ cargos, tortas, alumnos, extras, guardarExtra, quitarExtr
                         <MessageCircle size={13} /> WhatsApp
                       </a>
                       {!cl.telefono && <span className="text-xs opacity-60 ml-2">Sin teléfono cargado</span>}
+                      {cl.prospecto && !cl.tipos.has("comedor") && (
+                        <button
+                          onClick={async () => {
+                            await pasarAAlumno(cl.nombre, "", cl.telefono || "");
+                            await guardarExtra(cl.key, { prospecto: false, nombre: extras[cl.key]?.nombre });
+                          }}
+                          className="ml-2 text-xs px-3 py-1.5 rounded-full"
+                          style={{ background: `${PALETTE.mostaza}`, color: "#2A1B05" }}
+                        >
+                          Pasar a alumno del comedor
+                        </button>
+                      )}
                     </div>
                     <FichaCliente
                       key={cl.key}
