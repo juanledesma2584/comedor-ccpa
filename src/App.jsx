@@ -2871,6 +2871,7 @@ function TabCuentas({ alumnos, cargos, pagos, registrarPago, quitarPago, editarP
   const [pagoAbierto, setPagoAbierto] = useState(null);
   const [detalleAbierto, setDetalleAbierto] = useState(null);
   const [historialAbierto, setHistorialAbierto] = useState(null);
+  const [personaAbierta, setPersonaAbierta] = useState(null);
 
   const rango = modo === "semana" ? getWeekRange(ref) : getMonthRange(ref);
   const irAnterior = () => setRef((r) => (modo === "semana" ? shiftWeek(r, -1) : shiftMonth(r, -1)));
@@ -3159,34 +3160,102 @@ function TabCuentas({ alumnos, cargos, pagos, registrarPago, quitarPago, editarP
         />
         {(() => {
           const nombrePago = (p) => (p.alumnoId ? alumnos.find((a) => a.id === p.alumnoId)?.nombre || "Alumno eliminado" : p.cliente || "—");
+          const claveGrupo = (p) => (p.alumnoId ? `alumno:${p.alumnoId}` : `cliente:${(p.cliente || "").trim().toLowerCase()}`);
           const lista = pagos
             .filter((p) => historialTodo || enRango(p.fecha))
-            .filter((p) => !busquedaPago.trim() || nombrePago(p).toLowerCase().includes(busquedaPago.trim().toLowerCase()))
-            .slice()
-            .sort((a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0));
+            .filter((p) => !busquedaPago.trim() || nombrePago(p).toLowerCase().includes(busquedaPago.trim().toLowerCase()));
           const total = lista.reduce((s, p) => s + p.monto, 0);
-          const saldoDe = (p) => {
-            if (p.alumnoId) return filasAlumnos.find((f) => f.ref.id === p.alumnoId)?.saldoTotal ?? 0;
-            const k = (p.cliente || "").trim().toLowerCase();
-            return filasClientes.find((f) => f.key === `cliente:${k}`)?.saldoTotal ?? 0;
+          // Agrupa por persona: cada alumno o cliente aparece una sola vez, con todos sus pagos adentro.
+          const mapa = new Map();
+          lista.forEach((p) => {
+            const key = claveGrupo(p);
+            if (!mapa.has(key)) {
+              const esAlumno = !!p.alumnoId;
+              const fila = esAlumno ? filasAlumnos.find((f) => f.key === key) : filasClientes.find((f) => f.key === key);
+              mapa.set(key, { key, esAlumno, nombre: nombrePago(p), fila, enPeriodo: [], ultimo: "" });
+            }
+            const g = mapa.get(key);
+            g.enPeriodo.push(p);
+            if (p.fecha > g.ultimo) g.ultimo = p.fecha;
+          });
+          const grupos = Array.from(mapa.values()).sort((a, b) => (a.ultimo < b.ultimo ? 1 : -1));
+          const todosLosPagos = (g) => (g.fila ? (g.esAlumno ? g.fila.pagosAlumno : g.fila.pagosCliente) : g.enPeriodo);
+          const movimientos = (g) => {
+            const cargosItems = !g.fila
+              ? []
+              : g.esAlumno
+              ? g.fila.itemsTotal.map((it) => ({ fecha: it.fecha, concepto: it.nombreOpcion, monto: it.monto, kind: "cargo" }))
+              : g.fila.trabajos.map((t) => ({ fecha: t.fecha, concepto: `${TIPO_CARGO_LABEL[t.tipo] || t.tipo}${t.detalle ? ` (${t.detalle})` : ""}`, monto: t.monto, kind: "cargo" }));
+            const pagosItems = todosLosPagos(g).map((pg) => ({ fecha: pg.fecha, concepto: `Pago${pg.nota ? ` — ${pg.nota}` : ""}`, monto: pg.monto, kind: "pago" }));
+            const todos = [...cargosItems, ...pagosItems].sort((x, y) => (x.fecha < y.fecha ? -1 : x.fecha > y.fecha ? 1 : x.kind === y.kind ? 0 : x.kind === "cargo" ? -1 : 1));
+            let acum = 0;
+            return todos.map((m) => {
+              acum += m.kind === "cargo" ? m.monto : -m.monto;
+              return { ...m, acum };
+            });
           };
           return (
             <>
-              <div className="text-xs mt-2 mb-1 opacity-70">
-                {lista.length} pago{lista.length === 1 ? "" : "s"} · Total cobrado: <b>{fmtMoneda(total)}</b>
+              <div className="text-xs mt-2 mb-2 opacity-70">
+                {grupos.length} persona{grupos.length === 1 ? "" : "s"} · {lista.length} pago{lista.length === 1 ? "" : "s"} · Total cobrado: <b>{fmtMoneda(total)}</b>
               </div>
-              {lista.map((p) => (
-                <PagoItem
-                  key={p.id}
-                  pago={p}
-                  nombre={nombrePago(p)}
-                  telefono={p.alumnoId ? alumnos.find((a) => a.id === p.alumnoId)?.telefono : null}
-                  saldo={saldoDe(p)}
-                  editarPago={editarPago}
-                  quitarPago={quitarPago}
-                />
-              ))}
-              {lista.length === 0 && <div className="text-sm opacity-60 mt-2">No hay pagos registrados en este período.</div>}
+              <div className="space-y-1">
+                {grupos.map((g) => {
+                  const abierto = personaAbierta === g.key;
+                  const saldo = g.fila ? g.fila.saldoTotal : -todosLosPagos(g).reduce((s, p) => s + p.monto, 0);
+                  const pagosPersona = todosLosPagos(g).slice().sort((a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0));
+                  const sumaPeriodo = g.enPeriodo.reduce((s, p) => s + p.monto, 0);
+                  return (
+                    <div key={g.key} className="border-b border-black/5 last:border-0 py-2">
+                      <button className="w-full flex items-center justify-between gap-2 text-left" onClick={() => setPersonaAbierta(abierto ? null : g.key)}>
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium truncate">{abierto ? "▾" : "▸"} {g.nombre}</div>
+                          <div className="text-xs opacity-60">
+                            {g.enPeriodo.length} pago{g.enPeriodo.length === 1 ? "" : "s"} · último {fmtFechaCorta(g.ultimo)}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-sm font-semibold" style={{ color: "#2E6B3E" }}>{fmtMoneda(sumaPeriodo)}</div>
+                          <div className="text-[11px] opacity-70">{saldo > 0 ? `Debe ${fmtMoneda(saldo)}` : saldo < 0 ? `A favor ${fmtMoneda(-saldo)}` : "Al día"}</div>
+                        </div>
+                      </button>
+                      {abierto && (
+                        <div className="mt-2">
+                          <div className="text-xs font-semibold mb-1">Pagos de {g.nombre} ({pagosPersona.length})</div>
+                          {pagosPersona.map((p) => (
+                            <PagoItem
+                              key={p.id}
+                              pago={p}
+                              nombre={g.nombre}
+                              telefono={p.alumnoId ? alumnos.find((a) => a.id === p.alumnoId)?.telefono : null}
+                              saldo={saldo}
+                              editarPago={editarPago}
+                              quitarPago={quitarPago}
+                            />
+                          ))}
+                          <div className="text-xs font-semibold mt-3 mb-1">Cuenta completa (comidas/trabajos y pagos)</div>
+                          <div className="max-h-72 overflow-y-auto rounded-lg bg-black/5 p-2 space-y-1">
+                            {movimientos(g).map((m, i) => (
+                              <div key={i} className="text-[11px] flex items-start justify-between gap-2">
+                                <span className="min-w-0">
+                                  {fmtFechaCorta(m.fecha)} — {m.concepto}
+                                </span>
+                                <span className="shrink-0 text-right">
+                                  <b>{m.kind === "cargo" ? "+" : "−"}{fmtMoneda(m.monto).replace("Gs. ", "")}</b>
+                                  <span className="opacity-60"> · saldo {fmtMoneda(m.acum).replace("Gs. ", "")}</span>
+                                </span>
+                              </div>
+                            ))}
+                            {movimientos(g).length === 0 && <div className="text-[11px] opacity-60">Sin movimientos.</div>}
+                          </div>
+                          <div className="text-[10px] opacity-60 mt-1">«+» es lo que se cargó (comida o trabajo) y «−» lo que pagó. El saldo es lo que queda debiendo después de cada línea.</div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {grupos.length === 0 && <div className="text-sm opacity-60 mt-2">No hay pagos registrados en este período.</div>}
             </>
           );
         })()}
