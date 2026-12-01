@@ -314,13 +314,15 @@ export default function ComedorApp() {
   const [pagos, setPagos] = useState([]);
   const [semanaRef, setSemanaRef] = useState(todayISO());
   const [clientesExtra, setClientesExtra] = useState({}); // datos de la libreta de clientes (teléfono, cumples, notas)
+  const [catalogoPizza, setCatalogoPizza] = useState(null); // sabores, precios, capacidad y fechas bloqueadas (se publica para el link)
+  const [solicitudes, setSolicitudes] = useState([]); // solicitudes de pizza que llegan por el link
   const [pedidosWeb, setPedidosWeb] = useState([]); // pedidos que mandaron las familias desde el link
   const [ultimoPago, setUltimoPago] = useState(null); // { id, monto } para el aviso "Deshacer"
   const ultimoPagoTimer = useRef(null);
 
   useEffect(() => {
     (async () => {
-      const [m, pOld, a, t, tr, c, pg, cx] = await Promise.all([
+      const [m, pOld, a, t, tr, c, pg, cx, cp] = await Promise.all([
         loadJSON("menus-semanales", null),
         loadJSON("plantilla-semanal", null),
         loadJSON("alumnos", []),
@@ -329,6 +331,7 @@ export default function ComedorApp() {
         loadJSON("cargos", []),
         loadJSON("pagos", []),
         loadJSON("clientes-extra", {}),
+        loadJSON("catalogo-pizza", null),
       ]);
       let menusIniciales;
       if (m) {
@@ -349,6 +352,7 @@ export default function ComedorApp() {
       setCargos(c);
       setPagos(pg);
       setClientesExtra(cx || {});
+      setCatalogoPizza(cp);
       setLoading(false);
     })();
   }, []);
@@ -537,6 +541,61 @@ export default function ComedorApp() {
     flash();
   };
 
+  // ---- Catálogo de pizzas, agenda pública y solicitudes ----
+  const guardarCatalogo = async (nuevo) => {
+    setCatalogoPizza(nuevo);
+    await saveJSON("catalogo-pizza", nuevo);
+    flash();
+  };
+  // Publica SOLO las fechas ocupadas (sin nombres ni datos de clientes) para que el link muestre la agenda.
+  const ultimaDisp = useRef("");
+  useEffect(() => {
+    if (loading || !catalogoPizza) return;
+    const ocupadas = calcularOcupadas(trabajos, catalogoPizza).filter((f) => f >= todayISO());
+    const firma = JSON.stringify(ocupadas);
+    if (firma === ultimaDisp.current) return;
+    ultimaDisp.current = firma;
+    saveJSON("disponibilidad-pizza", { ocupadas, actualizado: new Date().toISOString() });
+  }, [loading, trabajos, catalogoPizza]);
+
+  const cargarSolicitudes = useCallback(async () => {
+    try {
+      const res = await window.storage.list("solicitud:", false);
+      const keys = (res && res.keys) || [];
+      const items = await Promise.all(keys.map(async (k) => {
+        const v = await loadJSON(k, null);
+        return v ? { ...v, key: k } : null;
+      }));
+      setSolicitudes(items.filter(Boolean));
+    } catch (e) {
+      // sin conexión: se deja lo que había
+    }
+  }, []);
+  useEffect(() => {
+    cargarSolicitudes();
+    const t = setInterval(cargarSolicitudes, 60000);
+    return () => clearInterval(t);
+  }, [cargarSolicitudes]);
+  const marcarSolicitud = async (key, estado) => {
+    const actual = solicitudes.find((x) => x.key === key);
+    if (!actual) return;
+    const { key: _k, ...resto } = actual;
+    await saveJSON(key, { ...resto, estado });
+    await cargarSolicitudes();
+  };
+  const aceptarSolicitud = async (sol) => {
+    const sabores = (sol.items || []).map((i) => `${i.cantidad} ${i.nombre}`).join(", ");
+    await agregarTrabajo({
+      tipo: "pinzas", cliente: sol.nombre, fecha: sol.fecha, detalle: sol.nota || "",
+      precio: sol.total || 0, precioUnidad: 0, cantidad: sol.totalPizzas || 0, sabores, adelanto: 0,
+    });
+    const k = claveCliente(sol.nombre);
+    if (sol.telefono && !(clientesExtra[k] && clientesExtra[k].telefono)) {
+      await guardarClienteExtra(k, { telefono: sol.telefono });
+    }
+    await marcarSolicitud(sol.key, "aceptada");
+  };
+
   // ---- Pedidos que llegan desde el link que reciben las familias ----
   const cargarPedidosWeb = useCallback(async () => {
     try {
@@ -625,7 +684,7 @@ export default function ComedorApp() {
     const precioFinal = esPizza && precioUnidad > 0 && cantidad > 0 ? cantidad * precioUnidad : Number(t.precio) || 0;
     const detalleBase = (t.detalle || "").trim();
     const detalleCargo = esPizza
-      ? [cantidad ? `${cantidad} pizzas × ${fmtMoneda(precioUnidad)}` : "", (t.sabores || "").trim(), detalleBase].filter(Boolean).join(" — ")
+      ? [cantidad ? `${cantidad} pizzas${precioUnidad ? ` × ${fmtMoneda(precioUnidad)}` : ""}` : "", (t.sabores || "").trim(), detalleBase].filter(Boolean).join(" — ")
       : detalleBase;
     const nextTrabajos = [
       ...trabajos,
@@ -784,7 +843,21 @@ export default function ComedorApp() {
         )}
         {tab === "tortas" && <TabTortas tortas={tortas} pagos={pagos} agregarTorta={agregarTorta} toggleEntregado={toggleEntregado} quitarTorta={quitarTorta} />}
         {tab === "eventos" && (
-          <TabEventos trabajos={trabajos} pagos={pagos} agregarTrabajo={agregarTrabajo} toggleRealizado={toggleRealizado} quitarTrabajo={quitarTrabajo} />
+          <TabEventos
+            trabajos={trabajos}
+            pagos={pagos}
+            cargos={cargos}
+            clientesExtra={clientesExtra}
+            catalogo={catalogoPizza}
+            guardarCatalogo={guardarCatalogo}
+            solicitudes={solicitudes}
+            refrescarSolicitudes={cargarSolicitudes}
+            aceptarSolicitud={aceptarSolicitud}
+            marcarSolicitud={marcarSolicitud}
+            agregarTrabajo={agregarTrabajo}
+            toggleRealizado={toggleRealizado}
+            quitarTrabajo={quitarTrabajo}
+          />
         )}
         {tab === "clientes" && (
           <TabClientes
@@ -1685,7 +1758,230 @@ function TabTortas({ tortas, pagos, agregarTorta, toggleEntregado, quitarTorta }
   );
 }
 
-function TabEventos({ trabajos, pagos, agregarTrabajo, toggleRealizado, quitarTrabajo }) {
+// Fechas ocupadas: días con tantos trabajos como la capacidad diaria, más las fechas bloqueadas a mano.
+function calcularOcupadas(trabajos, catalogo) {
+  const cap = Number(catalogo && catalogo.capacidadDia) || 1;
+  const conteo = {};
+  trabajos.forEach((t) => {
+    if (t.fecha) conteo[t.fecha] = (conteo[t.fecha] || 0) + 1;
+  });
+  const ocupadas = Object.entries(conteo).filter(([, n]) => n >= cap).map(([f]) => f);
+  ((catalogo && catalogo.bloqueadas) || []).forEach((b) => {
+    if (b.fecha && !ocupadas.includes(b.fecha)) ocupadas.push(b.fecha);
+  });
+  return ocupadas.sort();
+}
+function construirMensajeTrabajo(t, adelanto, saldoCliente) {
+  let msg = `📋 *Extracto — ${t.cliente}*\n${TIPOS_TRABAJO[t.tipo] || "Trabajo"} · ${fmtFecha(t.fecha)}\n`;
+  if (t.tipo === "pinzas" && (t.cantidad || t.sabores)) {
+    msg += `${t.cantidad ? `${t.cantidad} pizzas` : ""}${t.sabores ? ` (${t.sabores})` : ""}\n`;
+  } else if (t.detalle) {
+    msg += `${t.detalle}\n`;
+  }
+  const resta = Math.max(0, (t.precio || 0) - adelanto);
+  msg += `\nPrecio: ${fmtMoneda(t.precio || 0)}\n`;
+  if (adelanto > 0) msg += `Adelanto: ${fmtMoneda(adelanto)}\n`;
+  msg += `Resta de este trabajo: *${fmtMoneda(resta)}*`;
+  if (saldoCliente > resta) msg += `\nSaldo total pendiente: *${fmtMoneda(saldoCliente)}*`;
+  return msg;
+}
+const CATALOGO_POR_DEFECTO = {
+  sabores: [
+    { id: "s1", nombre: "Mozzarella", precio: 0 },
+    { id: "s2", nombre: "4 quesos", precio: 0 },
+    { id: "s3", nombre: "Pollo catupiry", precio: 0 },
+    { id: "s4", nombre: "Calabresa", precio: 0 },
+  ],
+  capacidadDia: 1,
+  anticipacion: 3,
+  minimo: 0,
+  bloqueadas: [],
+};
+
+function CatalogoPizza({ catalogo, onGuardar, trabajos }) {
+  const [abierto, setAbierto] = useState(false);
+  const [draft, setDraft] = useState(catalogo || CATALOGO_POR_DEFECTO);
+  const [nuevoSabor, setNuevoSabor] = useState("");
+  const [bloqueoFecha, setBloqueoFecha] = useState("");
+  const [bloqueoMotivo, setBloqueoMotivo] = useState("");
+  const [guardado, setGuardado] = useState(false);
+  const [tel, setTel] = useState("");
+  useEffect(() => { if (catalogo) setDraft(catalogo); }, [catalogo]);
+
+  const link = `${window.location.origin}/?pedido=pizza`;
+  const mensaje = `🍕 *Pizza napolitana Serafini*\nArmá tu pedido para tu evento: mirá la agenda libre, elegí los sabores y mandá tu solicitud 👇\n${link}`;
+  const cambiarSabor = (i, campo, valor) =>
+    setDraft((d) => ({ ...d, sabores: d.sabores.map((x, j) => (j === i ? { ...x, [campo]: campo === "precio" ? Number(valor) || 0 : valor } : x)) }));
+  const ocupadasProx = calcularOcupadas(trabajos, draft).filter((f) => f >= todayISO()).slice(0, 8);
+
+  return (
+    <Card>
+      <button onClick={() => setAbierto(!abierto)} className="w-full flex items-center justify-between">
+        <div className="text-left">
+          <div className="text-sm font-semibold">Link de pizzas: sabores, precios y agenda</div>
+          <div className="text-xs opacity-60">{catalogo ? "Publicado: la gente ya puede pedir con el link." : "Todavía no publicado: cargá los precios y tocá «Guardar y publicar»."}</div>
+        </div>
+        <span className="text-xs underline shrink-0 ml-2">{abierto ? "Cerrar" : "Abrir"}</span>
+      </button>
+
+      {abierto && (
+        <div className="mt-3 space-y-4">
+          <div>
+            <div className="text-xs font-semibold mb-1">Sabores y precios (por pizza)</div>
+            {draft.sabores.map((sb, i) => (
+              <div key={sb.id} className="flex items-center gap-2 mb-1">
+                <input value={sb.nombre} onChange={(e) => cambiarSabor(i, "nombre", e.target.value)} className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5" />
+                <input value={sb.precio === 0 ? "" : sb.precio} onChange={(e) => cambiarSabor(i, "precio", e.target.value)} placeholder="Precio" inputMode="decimal" className="w-24 px-3 py-2 rounded-lg text-sm bg-black/5" />
+                <button onClick={() => setDraft((d) => ({ ...d, sabores: d.sabores.filter((_, j) => j !== i) }))}><Trash2 size={15} style={{ color: PALETTE.vino }} /></button>
+              </div>
+            ))}
+            <div className="flex gap-2 mt-1">
+              <input value={nuevoSabor} onChange={(e) => setNuevoSabor(e.target.value)} placeholder="Nuevo sabor" className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5" />
+              <button
+                onClick={() => {
+                  if (!nuevoSabor.trim()) return;
+                  setDraft((d) => ({ ...d, sabores: [...d.sabores, { id: uid(), nombre: nuevoSabor.trim(), precio: 0 }] }));
+                  setNuevoSabor("");
+                }}
+                className="px-3 py-2 rounded-lg"
+                style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+              >
+                <Plus size={16} />
+              </button>
+            </div>
+            <div className="text-[10px] opacity-60 mt-1">Un sabor sin precio aparece como «Precio a consultar».</div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <div className="text-xs font-semibold mb-1">Eventos por día</div>
+              <select value={draft.capacidadDia} onChange={(e) => setDraft((d) => ({ ...d, capacidadDia: Number(e.target.value) }))} className="w-full px-2 py-2 rounded-lg text-sm bg-black/5">
+                {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </div>
+            <div>
+              <div className="text-xs font-semibold mb-1">Aviso previo (días)</div>
+              <input value={draft.anticipacion} onChange={(e) => setDraft((d) => ({ ...d, anticipacion: Number(e.target.value) || 0 }))} inputMode="numeric" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
+            </div>
+            <div>
+              <div className="text-xs font-semibold mb-1">Mínimo de pizzas</div>
+              <input value={draft.minimo || ""} onChange={(e) => setDraft((d) => ({ ...d, minimo: Number(e.target.value) || 0 }))} placeholder="0" inputMode="numeric" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-semibold mb-1">Bloquear una fecha (vacaciones, otro compromiso…)</div>
+            {(draft.bloqueadas || []).map((b, i) => (
+              <div key={i} className="flex items-center justify-between text-xs py-1 border-b border-black/5">
+                <span>🚫 {fmtFecha(b.fecha)}{b.motivo ? ` — ${b.motivo}` : ""}</span>
+                <button onClick={() => setDraft((d) => ({ ...d, bloqueadas: d.bloqueadas.filter((_, j) => j !== i) }))}><Trash2 size={13} style={{ color: PALETTE.vino }} /></button>
+              </div>
+            ))}
+            <div className="flex gap-2 mt-1">
+              <input type="date" value={bloqueoFecha} onChange={(e) => setBloqueoFecha(e.target.value)} className="px-2 py-2 rounded-lg text-sm bg-black/5" />
+              <input value={bloqueoMotivo} onChange={(e) => setBloqueoMotivo(e.target.value)} placeholder="Motivo (opcional)" className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5" />
+              <button
+                onClick={() => {
+                  if (!bloqueoFecha) return;
+                  setDraft((d) => ({ ...d, bloqueadas: [...(d.bloqueadas || []), { fecha: bloqueoFecha, motivo: bloqueoMotivo.trim() }] }));
+                  setBloqueoFecha("");
+                  setBloqueoMotivo("");
+                }}
+                className="px-3 py-2 rounded-lg"
+                style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+              >
+                <Plus size={16} />
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-semibold mb-1">Próximas fechas ocupadas</div>
+            {ocupadasProx.length === 0 && <div className="text-xs opacity-60">Ninguna: toda la agenda está libre.</div>}
+            <div className="text-xs opacity-80 space-y-0.5">
+              {ocupadasProx.map((f) => <div key={f} className="capitalize">• {fmtFecha(f)}</div>)}
+            </div>
+            <div className="text-[10px] opacity-60 mt-1">Se actualiza sola con los trabajos que cargás acá. Quien use el link solo ve «ocupado», nunca datos de otros clientes.</div>
+          </div>
+
+          <button
+            onClick={async () => {
+              await onGuardar(draft);
+              setGuardado(true);
+              setTimeout(() => setGuardado(false), 2000);
+            }}
+            className="w-full py-2 rounded-lg text-sm font-semibold"
+            style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+          >
+            {guardado ? "Publicado ✓" : "Guardar y publicar"}
+          </button>
+
+          <div className="p-3 rounded-xl" style={{ background: `${PALETTE.mostaza}33` }}>
+            <div className="text-xs font-semibold mb-1">Enviar el link de pizzas</div>
+            <div className="text-xs whitespace-pre-wrap mb-2 opacity-80" style={{ fontFamily: "'JetBrains Mono', monospace" }}>{mensaje}</div>
+            <div className="flex gap-2">
+              <input value={tel} onChange={(e) => setTel(e.target.value)} placeholder="Teléfono (opcional)" inputMode="tel" className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5" />
+              <a href={waLink(tel, mensaje)} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-semibold" style={{ background: PALETTE.vino, color: PALETTE.chalk }}>
+                <MessageCircle size={15} /> Enviar
+              </a>
+            </div>
+            <div className="text-[10px] opacity-60 mt-1">Sin teléfono, WhatsApp te deja elegir el contacto.</div>
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function SolicitudesPizza({ solicitudes, trabajos, catalogo, aceptar, marcar, refrescar }) {
+  const [trabajando, setTrabajando] = useState(null);
+  const pendientes = solicitudes.filter((x) => x.tipo === "pizza" && x.estado === "pendiente").sort((a, b) => (a.enviado < b.enviado ? -1 : 1));
+  const cap = Number(catalogo && catalogo.capacidadDia) || 1;
+  return (
+    <Card>
+      <div className="flex items-center justify-between mb-2">
+        <div className="text-sm font-semibold">
+          Solicitudes de pizza {pendientes.length > 0 && <span style={{ color: PALETTE.vino }}>({pendientes.length} por revisar)</span>}
+        </div>
+        <button onClick={refrescar} className="text-xs underline opacity-70">Actualizar</button>
+      </div>
+      {pendientes.length === 0 && <div className="text-xs opacity-60">No hay solicitudes nuevas. Llegan desde el link de pizzas.</div>}
+      <div className="space-y-3">
+        {pendientes.map((sol) => {
+          const ocupados = trabajos.filter((t) => t.fecha === sol.fecha).length;
+          const choque = ocupados >= cap;
+          const msgOk = `¡Hola ${(sol.nombre || "").split(" ")[0]}! 🍕 Recibí tu pedido de ${sol.totalPizzas} pizza${sol.totalPizzas === 1 ? "" : "s"} para el ${fmtFecha(sol.fecha)}. ¡Te confirmo la fecha! Cualquier ajuste me avisás por acá.`;
+          const msgOtra = `¡Hola ${(sol.nombre || "").split(" ")[0]}! Gracias por tu pedido de pizzas. Para el ${fmtFecha(sol.fecha)} ya no tengo lugar 😔 ¿Te sirve otra fecha?`;
+          return (
+            <div key={sol.key} className="p-3 rounded-xl bg-black/5">
+              <div className="text-sm font-medium">{sol.nombre}{sol.telefono ? <span className="text-xs opacity-60"> · {sol.telefono}</span> : <span className="text-xs opacity-60"> · sin WhatsApp</span>}</div>
+              <div className="text-xs capitalize opacity-80">{fmtFecha(sol.fecha)}</div>
+              <div className="text-xs mt-1">{(sol.items || []).map((i) => `${i.cantidad} ${i.nombre}`).join(", ")}</div>
+              <div className="text-xs mt-1">{sol.totalPizzas} pizzas · <b>{fmtMoneda(sol.total || 0)}</b></div>
+              {sol.nota && <div className="text-xs mt-1 opacity-80">«{sol.nota}»</div>}
+              {choque && <div className="text-xs mt-1 font-semibold" style={{ color: PALETTE.vino }}>⚠ Esa fecha ya tiene un trabajo cargado.</div>}
+              <div className="flex flex-wrap gap-2 mt-2">
+                <button
+                  onClick={async () => { setTrabajando(sol.key); await aceptar(sol); setTrabajando(null); }}
+                  disabled={trabajando === sol.key}
+                  className="px-3 py-2 rounded-lg text-xs font-semibold"
+                  style={{ background: PALETTE.vino, color: PALETTE.chalk, opacity: trabajando === sol.key ? 0.5 : 1 }}
+                >
+                  {trabajando === sol.key ? "Agendando…" : "Aceptar y agendar"}
+                </button>
+                <a href={waLink(sol.telefono, msgOk)} target="_blank" rel="noopener noreferrer" className="px-3 py-2 rounded-lg text-xs bg-black/10">Confirmar por WhatsApp</a>
+                <a href={waLink(sol.telefono, msgOtra)} target="_blank" rel="noopener noreferrer" className="px-3 py-2 rounded-lg text-xs bg-black/10">Proponer otra fecha</a>
+                <button onClick={() => marcar(sol.key, "descartada")} className="px-3 py-2 rounded-lg text-xs bg-black/10">Descartar</button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
+function TabEventos({ trabajos, pagos, cargos, clientesExtra, catalogo, guardarCatalogo, solicitudes, refrescarSolicitudes, aceptarSolicitud, marcarSolicitud, agregarTrabajo, toggleRealizado, quitarTrabajo }) {
   const [tipo, setTipo] = useState("pinzas");
   const [cliente, setCliente] = useState("");
   const [fecha, setFecha] = useState(todayISO());
@@ -1695,11 +1991,19 @@ function TabEventos({ trabajos, pagos, agregarTrabajo, toggleRealizado, quitarTr
   const [cantidad, setCantidad] = useState("");
   const [sabores, setSabores] = useState("");
   const [adelanto, setAdelanto] = useState("");
+  const [abierto, setAbierto] = useState(null);
+  const [confirmarBorrar, setConfirmarBorrar] = useState(null);
 
   const esPizza = tipo === "pinzas";
   const totalNuevo = esPizza && Number(precioUnidad) > 0 && Number(cantidad) > 0 ? Number(precioUnidad) * Number(cantidad) : Number(precio) || 0;
   const adelantoDe = (t) => (pagos || []).filter((p) => p.trabajoId === t.id).reduce((s, p) => s + p.monto, 0);
-
+  const saldoCliente = (nombre) => {
+    const k = claveCliente(nombre);
+    const c = (cargos || []).filter((x) => x.cliente && claveCliente(x.cliente) === k).reduce((s, x) => s + x.monto, 0);
+    const p = (pagos || []).filter((x) => x.cliente && claveCliente(x.cliente) === k).reduce((s, x) => s + x.monto, 0);
+    return c - p;
+  };
+  const telefonoDe = (nombre) => ((clientesExtra || {})[claveCliente(nombre)] || {}).telefono || "";
   const pendientes = trabajos.filter((t) => !t.realizado).length;
 
   return (
@@ -1753,6 +2057,9 @@ function TabEventos({ trabajos, pagos, agregarTrabajo, toggleRealizado, quitarTr
         </button>
       </Card>
 
+      <SolicitudesPizza solicitudes={solicitudes || []} trabajos={trabajos} catalogo={catalogo} aceptar={aceptarSolicitud} marcar={marcarSolicitud} refrescar={refrescarSolicitudes} />
+      <CatalogoPizza catalogo={catalogo} onGuardar={guardarCatalogo} trabajos={trabajos} />
+
       <Card>
         <div className="flex items-center justify-between mb-3">
           <div className="text-sm font-semibold">Trabajos ({trabajos.length})</div>
@@ -1760,43 +2067,85 @@ function TabEventos({ trabajos, pagos, agregarTrabajo, toggleRealizado, quitarTr
             Pendientes: {pendientes}
           </span>
         </div>
-        <div className="space-y-2">
+        <div className="text-[11px] opacity-60 mb-2">Tocá un trabajo para ver el detalle y mandar el extracto.</div>
+        <div className="space-y-1">
           {trabajos
             .slice()
-            .sort((a, b) => (a.fecha < b.fecha ? -1 : 1))
-            .map((t) => (
-              <div key={t.id} className="flex items-center justify-between py-2 border-b border-black/5 last:border-0">
-                <div className="min-w-0">
-                  <div className="text-sm font-medium truncate">
-                    {t.cliente} · <span className="opacity-70">{TIPOS_TRABAJO[t.tipo]}</span>
-                  </div>
-                  <div className="text-xs opacity-60">
-                    {fmtFecha(t.fecha)}{t.detalle ? ` · ${t.detalle}` : ""} ·{" "}
-                    <span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{fmtMoneda(t.precio)}</span>
-                  </div>
-                  {t.tipo === "pinzas" && (t.cantidad || t.sabores) && (
-                    <div className="text-xs opacity-60">
-                      {t.cantidad ? `${t.cantidad} pizzas` : ""}{t.cantidad && t.precioUnidad ? ` × ${fmtMoneda(t.precioUnidad)}` : ""}{t.sabores ? ` · ${t.sabores}` : ""}
+            .sort((a, b) => (a.fecha < b.fecha ? 1 : -1))
+            .map((t) => {
+              const ad = adelantoDe(t);
+              const abiertoAhora = abierto === t.id;
+              const saldoCl = saldoCliente(t.cliente);
+              const mensajeT = intentar(() => construirMensajeTrabajo(t, ad, saldoCl), `📋 *Extracto — ${t.cliente}*\nPrecio: ${fmtMoneda(t.precio || 0)}`);
+              return (
+                <div key={t.id} className="py-2 border-b border-black/5 last:border-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <button className="text-left min-w-0 flex-1" onClick={() => setAbierto(abiertoAhora ? null : t.id)}>
+                      <div className="text-sm font-medium truncate underline decoration-dotted">
+                        {t.cliente} · <span className="opacity-70 no-underline">{TIPOS_TRABAJO[t.tipo]}</span>
+                      </div>
+                      <div className="text-xs opacity-60">
+                        {fmtFecha(t.fecha)}{t.detalle ? ` · ${t.detalle}` : ""} ·{" "}
+                        <span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{fmtMoneda(t.precio)}</span>
+                      </div>
+                      {t.tipo === "pinzas" && (t.cantidad || t.sabores) && (
+                        <div className="text-xs opacity-60">
+                          {t.cantidad ? `${t.cantidad} pizzas` : ""}{t.cantidad && t.precioUnidad ? ` × ${fmtMoneda(t.precioUnidad)}` : ""}{t.sabores ? ` · ${t.sabores}` : ""}
+                        </div>
+                      )}
+                      {ad > 0 && (
+                        <div className="text-xs" style={{ color: "#2E6B3E" }}>
+                          Adelanto {fmtMoneda(ad)} · Resta <b>{fmtMoneda(Math.max(0, (t.precio || 0) - ad))}</b>
+                        </div>
+                      )}
+                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        onClick={() => toggleRealizado(t.id)}
+                        className="text-xs px-2 py-1 rounded-full"
+                        style={{ background: t.realizado ? "#0000000D" : PALETTE.mostaza, color: t.realizado ? PALETTE.cardText : "#2A1B05" }}
+                      >
+                        {t.realizado ? "Realizado" : "Marcar realizado"}
+                      </button>
+                      {confirmarBorrar === t.id ? (
+                        <span className="text-xs flex items-center gap-1">
+                          ¿Borrar?
+                          <button onClick={() => { quitarTrabajo(t.id); setConfirmarBorrar(null); }} className="underline font-semibold" style={{ color: PALETTE.vino }}>Sí</button>
+                          <button onClick={() => setConfirmarBorrar(null)} className="underline opacity-70">No</button>
+                        </span>
+                      ) : (
+                        <button onClick={() => setConfirmarBorrar(t.id)}><Trash2 size={15} style={{ color: PALETTE.vino }} /></button>
+                      )}
                     </div>
-                  )}
-                  {adelantoDe(t) > 0 && (
-                    <div className="text-xs" style={{ color: "#2E6B3E" }}>
-                      Adelanto {fmtMoneda(adelantoDe(t))} · Resta <b>{fmtMoneda(Math.max(0, (t.precio || 0) - adelantoDe(t)))}</b>
+                  </div>
+                  {abiertoAhora && (
+                    <div className="mt-2 p-3 rounded-xl bg-black/5 space-y-1 text-xs">
+                      <div><b>Cliente:</b> {t.cliente}{telefonoDe(t.cliente) ? ` · ${telefonoDe(t.cliente)}` : " · sin teléfono cargado (se agrega en Clientes)"}</div>
+                      <div className="capitalize"><b>Fecha:</b> {fmtFecha(t.fecha)}</div>
+                      <div><b>Tipo:</b> {TIPOS_TRABAJO[t.tipo]}</div>
+                      {t.tipo === "pinzas" && t.cantidad ? <div><b>Cantidad:</b> {t.cantidad} pizzas{t.precioUnidad ? ` a ${fmtMoneda(t.precioUnidad)} c/u` : ""}</div> : null}
+                      {t.sabores ? <div><b>Sabores:</b> {t.sabores}</div> : null}
+                      {t.detalle ? <div><b>Detalle:</b> {t.detalle}</div> : null}
+                      <div><b>Precio:</b> {fmtMoneda(t.precio || 0)}</div>
+                      <div><b>Adelanto:</b> {fmtMoneda(ad)} · <b>Resta de este trabajo:</b> {fmtMoneda(Math.max(0, (t.precio || 0) - ad))}</div>
+                      <div><b>Saldo total del cliente:</b> {saldoCl > 0 ? `Debe ${fmtMoneda(saldoCl)}` : saldoCl < 0 ? `A favor ${fmtMoneda(-saldoCl)}` : "Al día"}</div>
+                      <div><b>Estado:</b> {t.realizado ? "Realizado" : "Pendiente"}</div>
+                      <div className="pt-2">
+                        <a
+                          href={waLink(telefonoDe(t.cliente), mensajeT)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold"
+                          style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+                        >
+                          <MessageCircle size={13} /> Enviar extracto
+                        </a>
+                      </div>
                     </div>
                   )}
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    onClick={() => toggleRealizado(t.id)}
-                    className="text-xs px-2 py-1 rounded-full"
-                    style={{ background: t.realizado ? "#0000000D" : PALETTE.mostaza, color: t.realizado ? PALETTE.cardText : "#2A1B05" }}
-                  >
-                    {t.realizado ? "Realizado" : "Marcar realizado"}
-                  </button>
-                  <button onClick={() => quitarTrabajo(t.id)}><Trash2 size={15} style={{ color: PALETTE.vino }} /></button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           {trabajos.length === 0 && <div className="text-sm opacity-60">Sin trabajos todavía.</div>}
         </div>
       </Card>
@@ -2614,4 +2963,4 @@ function TabClientes({ cargos, tortas, alumnos, extras, guardarExtra, quitarExtr
   );
 }
 
-export { PALETTE, DIAS, DIA_LABEL, getWeekRange, menuParaSemana, fmtMoneda, fmtRango, useGoogleFonts };
+export { PALETTE, DIAS, DIA_LABEL, getWeekRange, menuParaSemana, fmtMoneda, fmtRango, fmtFecha, todayISO, addDays, useGoogleFonts };
