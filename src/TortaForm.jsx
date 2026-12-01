@@ -15,7 +15,7 @@ async function leer(key) {
   }
 }
 
-function Opciones({ titulo, lista, valor, onElegir }) {
+function Opciones({ titulo, lista, valor, onElegir, extra }) {
   if (!lista || lista.length === 0) return null;
   return (
     <div className="mb-3">
@@ -38,6 +38,7 @@ function Opciones({ titulo, lista, valor, onElegir }) {
                 {activo ? <Check size={14} /> : null}
               </span>
               <span className="flex-1">{o.nombre}</span>
+              {extra && extra(o) ? <span className="text-xs opacity-80 shrink-0">{extra(o)}</span> : null}
             </button>
           );
         })}
@@ -66,14 +67,15 @@ export default function TortaForm() {
   useEffect(() => {
     (async () => {
       const [cat, disp] = await Promise.all([leer("catalogo-tortas"), leer("disponibilidad-tortas")]);
-      if (!cat || (!Number(cat.precioKg) && !Number(cat.precio1kg))) {
+      const hayPrecio = cat && (Number(cat.precioKg) || Number(cat.precio1kg) || (cat.masas || []).some((m) => Number(m.precioKg) || Number(m.precio1kg)));
+      if (!hayPrecio) {
         setError("Por ahora no hay pedidos de tortas disponibles por acá. Escribile a Ale por WhatsApp.");
         setEstado("error");
         return;
       }
       setCatalogo(cat);
       setOcupadas((disp && disp.ocupadas) || []);
-      setKg(Number(cat.precioKg) ? Math.max(2, Number(cat.minimoKg) || 2) : 1);
+      setKg(Math.max(2, Number(cat.minimoKg) || 2));
       setEstado("form");
     })();
   }, []);
@@ -86,12 +88,20 @@ export default function TortaForm() {
   }
 
   const minKg = Math.max(2, Number(catalogo.minimoKg) || 2);
-  const precioKg = Number(catalogo.precioKg) || 0;
-  const precio1 = Number(catalogo.precio1kg) || 0;
+  const masaObj = (catalogo.masas || []).find((m) => m.nombre === masa);
+  const hayMasas = (catalogo.masas || []).length > 0;
+  // Precio de la masa elegida; si no tiene el suyo, vale el general.
+  const preciosDe = (m) => ({ kg: Number((m && m.precioKg) || 0) || Number(catalogo.precioKg) || 0, uno: Number((m && m.precio1kg) || 0) || Number(catalogo.precio1kg) || 0 });
+  const { kg: precioKg, uno: precio1 } = preciosDe(masaObj);
   const puede1 = precio1 > 0;
   const minimoPermitido = puede1 ? 1 : minKg;
   const kgValido = kg === 1 ? puede1 : kg >= minKg && precioKg > 0;
   const total = kg === 1 ? precio1 : kg * precioKg;
+  const elegirMasa = (v) => {
+    setMasa(v);
+    const m = (catalogo.masas || []).find((x) => x.nombre === v);
+    if (kg === 1 && !(preciosDe(m).uno > 0)) setKg(minKg);
+  };
   const precioPorKgAplicado = kg === 1 ? precio1 : precioKg;
   const minimoFecha = addDays(todayISO(), Number(catalogo.anticipacion) || 0);
   const falta = (l, v) => (l || []).length > 0 && !v;
@@ -155,7 +165,7 @@ export default function TortaForm() {
 
       <div className="p-4 rounded-2xl mb-3" style={{ background: PALETTE.card, color: PALETTE.cardText }}>
         <div className="text-sm font-semibold mb-2">2. Tu torta</div>
-        <Opciones titulo="Masa" lista={catalogo.masas} valor={masa} onElegir={setMasa} />
+        <Opciones titulo="Masa" lista={catalogo.masas} valor={masa} onElegir={elegirMasa} extra={(o) => (preciosDe(o).kg ? `${fmtMoneda(preciosDe(o).kg)} por kg` : "")} />
         <Opciones titulo="Relleno" lista={catalogo.rellenos} valor={relleno} onElegir={setRelleno} />
         <Opciones titulo="Color del decorado" lista={catalogo.colores} valor={color} onElegir={setColor} />
         <div className="text-xs font-semibold mb-1">Peso</div>
@@ -163,7 +173,7 @@ export default function TortaForm() {
           <div>
             <div className="text-sm font-medium">{kg} kg</div>
             <div className="text-xs opacity-70">
-              {kg === 1 ? "Precio especial de 1 kg" : `${fmtMoneda(precioKg)} por kg`}
+              {hayMasas && !masa ? "Elegí la masa para ver el precio" : kg === 1 ? "Precio especial de 1 kg" : `${fmtMoneda(precioKg)} por kg`}
               {minKg > 1 ? ` · desde ${minKg} kg a precio por kg` : ""}
             </div>
           </div>
@@ -173,7 +183,7 @@ export default function TortaForm() {
             <button onClick={() => cambiarKg(1)} className="w-8 h-8 rounded-full flex items-center justify-center" style={{ background: PALETTE.vino, color: PALETTE.chalk }} aria-label="Más kilos"><Plus size={16} /></button>
           </div>
         </div>
-        <div className="mt-3 text-sm">Total: <b>{fmtMoneda(total)}</b></div>
+        <div className="mt-3 text-sm">Total: <b>{hayMasas && !masa ? "—" : fmtMoneda(total)}</b></div>
       </div>
 
       <div className="p-4 rounded-2xl mb-3" style={{ background: PALETTE.card, color: PALETTE.cardText }}>

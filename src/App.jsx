@@ -2224,6 +2224,38 @@ function ListaEditable({ titulo, lista, onChange }) {
   );
 }
 
+// Masas con su propio precio por kg (y opcionalmente su precio de 1 kg). Si se dejan vacíos, vale el precio general.
+function MasasEditable({ lista, onChange }) {
+  const [nuevo, setNuevo] = useState("");
+  const cambiar = (i, campo, valor) => onChange(lista.map((x, j) => (j === i ? { ...x, [campo]: valor } : x)));
+  const soloNumero = (v) => Number(String(v).replace(/\D/g, "")) || 0;
+  return (
+    <div>
+      <div className="text-xs font-semibold mb-1">Masas y su precio</div>
+      {lista.map((o, i) => (
+        <div key={o.id} className="mb-2 p-2 rounded-lg bg-black/5">
+          <div className="flex items-center gap-2 mb-1">
+            <input value={o.nombre} onChange={(e) => cambiar(i, "nombre", e.target.value)} className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-white/60" />
+            <button onClick={() => onChange(lista.filter((_, j) => j !== i))}><Trash2 size={15} style={{ color: PALETTE.vino }} /></button>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <input value={o.precioKg || ""} onChange={(e) => cambiar(i, "precioKg", soloNumero(e.target.value))} placeholder="Gs. por kg" inputMode="numeric" className="px-3 py-2 rounded-lg text-sm bg-white/60" />
+            <input value={o.precio1kg || ""} onChange={(e) => cambiar(i, "precio1kg", soloNumero(e.target.value))} placeholder="Gs. por 1 kg (opcional)" inputMode="numeric" className="px-3 py-2 rounded-lg text-sm bg-white/60" />
+          </div>
+        </div>
+      ))}
+      <div className="flex gap-2">
+        <input value={nuevo} onChange={(e) => setNuevo(e.target.value)} placeholder="Agregar masa…" className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5" />
+        <button
+          onClick={() => { if (!nuevo.trim()) return; onChange([...lista, { id: uid(), nombre: nuevo.trim() }]); setNuevo(""); }}
+          className="px-3 py-2 rounded-lg" style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+        ><Plus size={16} /></button>
+      </div>
+      <div className="text-[10px] opacity-60 mt-1">Si una masa no tiene precio, se usa el «Precio por kg» general de más abajo.</div>
+    </div>
+  );
+}
+
 function CatalogoTortas({ catalogo, onGuardar, tortas }) {
   const [abierto, setAbierto] = useState(false);
   const [draft, setDraft] = useState(catalogo || CATALOGO_TORTAS_POR_DEFECTO);
@@ -2249,16 +2281,16 @@ function CatalogoTortas({ catalogo, onGuardar, tortas }) {
       </button>
       {abierto && (
         <div className="mt-3 space-y-4">
-          <ListaEditable titulo="Masas" lista={draft.masas || []} onChange={(l) => setDraft((d) => ({ ...d, masas: l }))} />
+          <MasasEditable lista={draft.masas || []} onChange={(l) => setDraft((d) => ({ ...d, masas: l }))} />
           <ListaEditable titulo="Rellenos" lista={draft.rellenos || []} onChange={(l) => setDraft((d) => ({ ...d, rellenos: l }))} />
           <ListaEditable titulo="Colores del decorado" lista={draft.colores || []} onChange={(l) => setDraft((d) => ({ ...d, colores: l }))} />
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <div className="text-xs font-semibold mb-1">Precio por kg (desde el mínimo)</div>
+              <div className="text-xs font-semibold mb-1">Precio por kg general (si la masa no tiene el suyo)</div>
               <input value={draft.precioKg || ""} onChange={num("precioKg")} placeholder="Gs." inputMode="numeric" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
             </div>
             <div>
-              <div className="text-xs font-semibold mb-1">Precio de 1 kg (especial)</div>
+              <div className="text-xs font-semibold mb-1">Precio de 1 kg general (especial)</div>
               <input value={draft.precio1kg || ""} onChange={num("precio1kg")} placeholder="Vacío = no se vende 1 kg" inputMode="numeric" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
             </div>
             <div>
