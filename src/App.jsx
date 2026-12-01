@@ -734,6 +734,28 @@ export default function ComedorApp() {
     }
     flash();
   };
+  const editarTorta = async (id, d) => {
+    if (!tortas.some((x) => x.id === id) || !(d.cliente || "").trim()) return;
+    const cliente = d.cliente.trim();
+    const datos = {
+      cliente, fecha: d.fecha, sabor: (d.sabor || "").trim(), pesoKg: d.pesoKg, precioKg: d.precioKg,
+      tupper: !!d.tupper, precioTupper: d.tupper ? d.precioTupper : 0, nota: (d.nota || "").trim(),
+    };
+    const total = (Number(datos.pesoKg) || 0) * (Number(datos.precioKg) || 0) + (datos.tupper ? Number(datos.precioTupper) || 0 : 0);
+    const detalle = `${datos.sabor} — ${datos.pesoKg || 0}kg × ${fmtMoneda(datos.precioKg)}${datos.tupper ? ` + tupper ${fmtMoneda(datos.precioTupper)}` : ""}`;
+    const next = tortas.map((x) => (x.id === id ? { ...x, ...datos } : x));
+    setTortas(next);
+    await saveJSON("tortas", next);
+    const nextCargos = cargos.map((c) => (c.trabajoId === id ? { ...c, cliente, fecha: datos.fecha, monto: total, detalle } : c));
+    setCargos(nextCargos);
+    await saveJSON("cargos", nextCargos);
+    if (pagos.some((p) => p.trabajoId === id)) {
+      const nextPagos = pagos.map((p) => (p.trabajoId === id ? { ...p, cliente } : p));
+      setPagos(nextPagos);
+      await saveJSON("pagos", nextPagos);
+    }
+    flash();
+  };
   const toggleEntregado = async (id) => {
     const next = tortas.map((t) => (t.id === id ? { ...t, entregado: !t.entregado } : t));
     setTortas(next);
@@ -783,6 +805,34 @@ export default function ComedorApp() {
     await saveJSON("cargos", nextCargos);
     if (Number(t.adelanto) > 0) {
       const nextPagos = [...pagos, crearPagoAdelanto(t.cliente, t.adelanto, todayISO(), `Adelanto ${TIPOS_TRABAJO[t.tipo] || ""}`.trim(), trabajoId)];
+      setPagos(nextPagos);
+      await saveJSON("pagos", nextPagos);
+    }
+    flash();
+  };
+  const editarTrabajo = async (id, t) => {
+    const actual = trabajos.find((x) => x.id === id);
+    if (!actual || !(t.cliente || "").trim()) return;
+    const esPizza = actual.tipo === "pinzas";
+    const cantidad = Number(t.cantidad) || 0;
+    const precioUnidad = Number(t.precioUnidad) || 0;
+    const precioFinal = esPizza && precioUnidad > 0 && cantidad > 0 ? cantidad * precioUnidad : Number(t.precio) || 0;
+    const detalleBase = (t.detalle || "").trim();
+    const sabores = (t.sabores || "").trim();
+    const cliente = t.cliente.trim();
+    const detalleCargo = esPizza
+      ? [cantidad ? `${cantidad} pizzas${precioUnidad ? ` × ${fmtMoneda(precioUnidad)}` : ""}` : "", sabores, detalleBase].filter(Boolean).join(" — ")
+      : detalleBase;
+    const nextTrabajos = trabajos.map((x) =>
+      x.id === id ? { ...x, cliente, fecha: t.fecha, detalle: detalleBase, precio: precioFinal, ...(esPizza ? { precioUnidad, cantidad, sabores } : {}) } : x
+    );
+    setTrabajos(nextTrabajos);
+    await saveJSON("trabajos", nextTrabajos);
+    const nextCargos = cargos.map((c) => (c.trabajoId === id ? { ...c, cliente, fecha: t.fecha, monto: precioFinal, detalle: detalleCargo } : c));
+    setCargos(nextCargos);
+    await saveJSON("cargos", nextCargos);
+    if (pagos.some((p) => p.trabajoId === id)) {
+      const nextPagos = pagos.map((p) => (p.trabajoId === id ? { ...p, cliente } : p));
       setPagos(nextPagos);
       await saveJSON("pagos", nextPagos);
     }
@@ -936,6 +986,8 @@ export default function ComedorApp() {
             aceptarSolicitud={aceptarSolicitudTorta}
             marcarSolicitud={marcarSolicitud}
             agregarTorta={agregarTorta}
+            editarTorta={editarTorta}
+            guardarClienteExtra={guardarClienteExtra}
             toggleEntregado={toggleEntregado}
             quitarTorta={quitarTorta}
           />
@@ -953,6 +1005,8 @@ export default function ComedorApp() {
             aceptarSolicitud={aceptarSolicitud}
             marcarSolicitud={marcarSolicitud}
             agregarTrabajo={agregarTrabajo}
+            editarTrabajo={editarTrabajo}
+            guardarClienteExtra={guardarClienteExtra}
             toggleRealizado={toggleRealizado}
             quitarTrabajo={quitarTrabajo}
           />
@@ -1787,7 +1841,8 @@ function TabMenu({ alumnos, clientesExtra, guardarClienteExtra, menus, actualiza
   );
 }
 
-function TabTortas({ tortas, pagos, cargos, clientesExtra, catalogo, guardarCatalogo, solicitudes, refrescarSolicitudes, aceptarSolicitud, marcarSolicitud, agregarTorta, toggleEntregado, quitarTorta }) {
+function TabTortas({ tortas, pagos, cargos, clientesExtra, catalogo, guardarCatalogo, solicitudes, refrescarSolicitudes, aceptarSolicitud, marcarSolicitud, agregarTorta, editarTorta, guardarClienteExtra, toggleEntregado, quitarTorta }) {
+  const [editando, setEditando] = useState(null);
   const [abierto, setAbierto] = useState(null);
   const [confirmarBorrar, setConfirmarBorrar] = useState(null);
   const [cliente, setCliente] = useState("");
@@ -1942,7 +1997,10 @@ function TabTortas({ tortas, pagos, cargos, clientesExtra, catalogo, guardarCata
                     )}
                   </div>
                 </div>
-                {abiertoAhora && (
+                {abiertoAhora && editando === t.id && (
+                  <EditorTorta t={t} onGuardar={async (d) => { await editarTorta(t.id, d); setEditando(null); }} onCancelar={() => setEditando(null)} />
+                )}
+                {abiertoAhora && editando !== t.id && (
                   <div className="mt-2 p-3 rounded-xl bg-black/5 space-y-1 text-xs">
                     <div><b>Cliente:</b> {t.cliente}{tel ? ` · ${tel}` : " · sin teléfono cargado (se agrega en Clientes)"}</div>
                     <div className="capitalize"><b>Entrega:</b> {fmtFecha(t.fecha)}</div>
@@ -1953,7 +2011,9 @@ function TabTortas({ tortas, pagos, cargos, clientesExtra, catalogo, guardarCata
                     <div><b>Adelanto:</b> {fmtMoneda(ad)} · <b>Resta de esta torta:</b> {fmtMoneda(Math.max(0, tot - ad))}</div>
                     <div><b>Saldo total del cliente:</b> {saldoCl > 0 ? `Debe ${fmtMoneda(saldoCl)}` : saldoCl < 0 ? `A favor ${fmtMoneda(-saldoCl)}` : "Al día"}</div>
                     <div><b>Estado:</b> {t.entregado ? "Entregado" : "Pendiente"}</div>
-                    <div className="pt-2">
+                    <FacturaMini nombre={t.cliente} extra={(clientesExtra || {})[claveCliente(t.cliente)] || {}} onGuardar={(patch) => guardarClienteExtra(claveCliente(t.cliente), { nombre: ((clientesExtra || {})[claveCliente(t.cliente)] || {}).nombre || t.cliente, ...patch })} />
+                    <div className="pt-2 flex flex-wrap gap-2">
+                      <button onClick={() => setEditando(t.id)} className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold bg-black/10"><Pencil size={13} /> Editar pedido</button>
                       <a href={waLink(tel, msg)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold" style={{ background: PALETTE.vino, color: PALETTE.chalk }}>
                         <MessageCircle size={13} /> Enviar extracto
                       </a>
@@ -1970,6 +2030,151 @@ function TabTortas({ tortas, pagos, cargos, clientesExtra, catalogo, guardarCata
           )}
         </div>
       </Card>
+    </div>
+  );
+}
+
+function saboresSuma(texto) {
+  let n = 0;
+  let ok = false;
+  String(texto || "").split(",").forEach((parte) => {
+    const m = parte.trim().match(/^(\d+)\s+\S/);
+    if (m) { n += Number(m[1]); ok = true; }
+  });
+  return ok ? n : null;
+}
+
+function textoFactura(extra) {
+  return [
+    extra.razonSocial ? `Razón social: ${extra.razonSocial}` : "",
+    extra.ruc ? `RUC / CI: ${extra.ruc}` : "",
+    extra.direccion ? `Dirección: ${extra.direccion}` : "",
+    extra.emailFactura ? `Email: ${extra.emailFactura}` : "",
+  ].filter(Boolean).join("\n");
+}
+
+// Datos para facturar (razón social, RUC, dirección). Se guardan en la ficha del cliente.
+function FacturaMini({ extra, onGuardar }) {
+  const [abierto, setAbierto] = useState(false);
+  const [razonSocial, setRazonSocial] = useState(extra.razonSocial || "");
+  const [ruc, setRuc] = useState(extra.ruc || "");
+  const [direccion, setDireccion] = useState(extra.direccion || "");
+  const [emailFactura, setEmailFactura] = useState(extra.emailFactura || "");
+  const [msg, setMsg] = useState("");
+  const tiene = !!(extra.razonSocial || extra.ruc);
+  const aviso = (t) => { setMsg(t); setTimeout(() => setMsg(""), 2000); };
+  return (
+    <div className="pt-1">
+      <button onClick={() => setAbierto(!abierto)} className="text-xs underline">
+        🧾 Datos de factura{tiene ? `: ${extra.razonSocial || ""}${extra.ruc ? ` · RUC ${extra.ruc}` : ""}` : " (sin cargar)"} {abierto ? "▲" : "▼"}
+      </button>
+      {abierto && (
+        <div className="mt-2 space-y-2">
+          <input value={razonSocial} onChange={(e) => setRazonSocial(e.target.value)} placeholder="Nombre o razón social" className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />
+          <input value={ruc} onChange={(e) => setRuc(e.target.value)} placeholder="RUC o cédula (ej: 1234567-8)" className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />
+          <input value={direccion} onChange={(e) => setDireccion(e.target.value)} placeholder="Dirección (opcional)" className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />
+          <input value={emailFactura} onChange={(e) => setEmailFactura(e.target.value)} placeholder="Email para enviar la factura (opcional)" inputMode="email" className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />
+          <div className="flex gap-2">
+            <button
+              onClick={async () => { await onGuardar({ razonSocial: razonSocial.trim(), ruc: ruc.trim(), direccion: direccion.trim(), emailFactura: emailFactura.trim() }); aviso("Guardado ✓"); }}
+              className="flex-1 py-2 rounded-lg text-xs font-semibold" style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+            >{msg === "Guardado ✓" ? msg : "Guardar datos"}</button>
+            <button
+              onClick={async () => {
+                const t = textoFactura({ razonSocial, ruc, direccion, emailFactura });
+                try { await navigator.clipboard.writeText(t); aviso("Copiado ✓"); } catch (e) { aviso("No se pudo copiar"); }
+              }}
+              className="px-3 py-2 rounded-lg text-xs bg-black/10"
+            >{msg === "Copiado ✓" || msg === "No se pudo copiar" ? msg : "Copiar para facturar"}</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EditorTrabajo({ t, onGuardar, onCancelar }) {
+  const esPizza = t.tipo === "pinzas";
+  const [cliente, setCliente] = useState(t.cliente || "");
+  const [fecha, setFecha] = useState(t.fecha || todayISO());
+  const [detalle, setDetalle] = useState(t.detalle || "");
+  const [cantidad, setCantidad] = useState(t.cantidad ? String(t.cantidad) : "");
+  const [precioUnidad, setPrecioUnidad] = useState(t.precioUnidad ? String(t.precioUnidad) : "");
+  const [sabores, setSabores] = useState(t.sabores || "");
+  const [precio, setPrecio] = useState(t.precio ? String(t.precio) : "");
+  const [guardando, setGuardando] = useState(false);
+  const suma = esPizza ? saboresSuma(sabores) : null;
+  const total = esPizza && Number(precioUnidad) > 0 && Number(cantidad) > 0 ? Number(precioUnidad) * Number(cantidad) : Number(precio) || 0;
+  return (
+    <div className="mt-2 p-3 rounded-xl bg-black/5 space-y-2 text-xs">
+      <div className="font-semibold text-sm">Editar pedido</div>
+      <input value={cliente} onChange={(e) => setCliente(e.target.value)} placeholder="Cliente" className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />
+      <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />
+      {esPizza && (
+        <>
+          <div className="grid grid-cols-2 gap-2">
+            <input value={cantidad} onChange={(e) => setCantidad(e.target.value)} placeholder="Cantidad de pizzas" inputMode="numeric" className="px-3 py-2 rounded-lg text-sm bg-white/60" />
+            <input value={precioUnidad} onChange={(e) => setPrecioUnidad(e.target.value)} placeholder="Precio por pizza" inputMode="decimal" className="px-3 py-2 rounded-lg text-sm bg-white/60" />
+          </div>
+          <textarea value={sabores} onChange={(e) => setSabores(e.target.value)} rows={2} placeholder="Sabores (ej: 5 Mozzarella, 5 Calabresa)" className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />
+          {suma !== null && (
+            <div className="flex items-center justify-between gap-2">
+              <span>Los sabores suman <b>{suma}</b> pizzas{Number(cantidad) !== suma ? " (la cantidad dice " + (cantidad || 0) + ")" : " ✓"}</span>
+              {Number(cantidad) !== suma && <button onClick={() => setCantidad(String(suma))} className="underline shrink-0">Usar {suma}</button>}
+            </div>
+          )}
+        </>
+      )}
+      <input value={precio} onChange={(e) => setPrecio(e.target.value)} placeholder={esPizza ? "Precio total cerrado (si no usás precio por pizza)" : "Precio acordado"} inputMode="decimal" className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />
+      <input value={detalle} onChange={(e) => setDetalle(e.target.value)} placeholder="Detalle (lugar, horario, etc.)" className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />
+      <div>Total: <b>{fmtMoneda(total)}</b></div>
+      <div className="opacity-70">El adelanto ya pagado no cambia acá: si hay que corregirlo, se hace en Cuentas → historial de pagos.</div>
+      <div className="flex gap-2">
+        <button
+          disabled={guardando || !cliente.trim()}
+          onClick={async () => { setGuardando(true); await onGuardar({ cliente, fecha, detalle, cantidad, precioUnidad, sabores, precio }); setGuardando(false); }}
+          className="flex-1 py-2 rounded-lg text-sm font-semibold" style={{ background: PALETTE.vino, color: PALETTE.chalk, opacity: guardando || !cliente.trim() ? 0.5 : 1 }}
+        >{guardando ? "Guardando…" : "Guardar cambios"}</button>
+        <button onClick={onCancelar} className="px-3 py-2 rounded-lg text-sm bg-black/10">Cancelar</button>
+      </div>
+    </div>
+  );
+}
+
+function EditorTorta({ t, onGuardar, onCancelar }) {
+  const [cliente, setCliente] = useState(t.cliente || "");
+  const [fecha, setFecha] = useState(t.fecha || todayISO());
+  const [sabor, setSabor] = useState(t.sabor || "");
+  const [pesoKg, setPesoKg] = useState(t.pesoKg ? String(t.pesoKg) : "");
+  const [precioKg, setPrecioKg] = useState(t.precioKg ? String(t.precioKg) : "");
+  const [tupper, setTupper] = useState(!!t.tupper);
+  const [precioTupper, setPrecioTupper] = useState(t.precioTupper ? String(t.precioTupper) : "");
+  const [nota, setNota] = useState(t.nota || "");
+  const [guardando, setGuardando] = useState(false);
+  const total = (Number(pesoKg) || 0) * (Number(precioKg) || 0) + (tupper ? Number(precioTupper) || 0 : 0);
+  return (
+    <div className="mt-2 p-3 rounded-xl bg-black/5 space-y-2 text-xs">
+      <div className="font-semibold text-sm">Editar pedido</div>
+      <input value={cliente} onChange={(e) => setCliente(e.target.value)} placeholder="Cliente" className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />
+      <input value={sabor} onChange={(e) => setSabor(e.target.value)} placeholder="Sabor (masa / relleno)" className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />
+      <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />
+      <div className="grid grid-cols-2 gap-2">
+        <input value={pesoKg} onChange={(e) => setPesoKg(e.target.value)} placeholder="Peso (kg)" inputMode="decimal" className="px-3 py-2 rounded-lg text-sm bg-white/60" />
+        <input value={precioKg} onChange={(e) => setPrecioKg(e.target.value)} placeholder="Precio por kg" inputMode="decimal" className="px-3 py-2 rounded-lg text-sm bg-white/60" />
+      </div>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={tupper} onChange={(e) => setTupper(e.target.checked)} /> Lleva tupper</label>
+      {tupper && <input value={precioTupper} onChange={(e) => setPrecioTupper(e.target.value)} placeholder="Cargo tupper" inputMode="decimal" className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />}
+      <input value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Detalle / decoración" className="w-full px-3 py-2 rounded-lg text-sm bg-white/60" />
+      <div>Total: <b>{fmtMoneda(total)}</b></div>
+      <div className="opacity-70">El adelanto ya pagado no cambia acá: si hay que corregirlo, se hace en Cuentas → historial de pagos.</div>
+      <div className="flex gap-2">
+        <button
+          disabled={guardando || !cliente.trim() || !sabor.trim()}
+          onClick={async () => { setGuardando(true); await onGuardar({ cliente, fecha, sabor, pesoKg, precioKg, tupper, precioTupper, nota }); setGuardando(false); }}
+          className="flex-1 py-2 rounded-lg text-sm font-semibold" style={{ background: PALETTE.vino, color: PALETTE.chalk, opacity: guardando || !cliente.trim() || !sabor.trim() ? 0.5 : 1 }}
+        >{guardando ? "Guardando…" : "Guardar cambios"}</button>
+        <button onClick={onCancelar} className="px-3 py-2 rounded-lg text-sm bg-black/10">Cancelar</button>
+      </div>
     </div>
   );
 }
@@ -2388,7 +2593,8 @@ function SolicitudesPizza({ solicitudes, trabajos, catalogo, aceptar, marcar, re
   );
 }
 
-function TabEventos({ trabajos, pagos, cargos, clientesExtra, catalogo, guardarCatalogo, solicitudes, refrescarSolicitudes, aceptarSolicitud, marcarSolicitud, agregarTrabajo, toggleRealizado, quitarTrabajo }) {
+function TabEventos({ trabajos, pagos, cargos, clientesExtra, catalogo, guardarCatalogo, solicitudes, refrescarSolicitudes, aceptarSolicitud, marcarSolicitud, agregarTrabajo, editarTrabajo, guardarClienteExtra, toggleRealizado, quitarTrabajo }) {
+  const [editando, setEditando] = useState(null);
   const [tipo, setTipo] = useState("pinzas");
   const [cliente, setCliente] = useState("");
   const [fecha, setFecha] = useState(todayISO());
@@ -2525,7 +2731,10 @@ function TabEventos({ trabajos, pagos, cargos, clientesExtra, catalogo, guardarC
                       )}
                     </div>
                   </div>
-                  {abiertoAhora && (
+                  {abiertoAhora && editando === t.id && (
+                    <EditorTrabajo t={t} onGuardar={async (d) => { await editarTrabajo(t.id, d); setEditando(null); }} onCancelar={() => setEditando(null)} />
+                  )}
+                  {abiertoAhora && editando !== t.id && (
                     <div className="mt-2 p-3 rounded-xl bg-black/5 space-y-1 text-xs">
                       <div><b>Cliente:</b> {t.cliente}{telefonoDe(t.cliente) ? ` · ${telefonoDe(t.cliente)}` : " · sin teléfono cargado (se agrega en Clientes)"}</div>
                       <div className="capitalize"><b>Fecha:</b> {fmtFecha(t.fecha)}</div>
@@ -2537,7 +2746,9 @@ function TabEventos({ trabajos, pagos, cargos, clientesExtra, catalogo, guardarC
                       <div><b>Adelanto:</b> {fmtMoneda(ad)} · <b>Resta de este trabajo:</b> {fmtMoneda(Math.max(0, (t.precio || 0) - ad))}</div>
                       <div><b>Saldo total del cliente:</b> {saldoCl > 0 ? `Debe ${fmtMoneda(saldoCl)}` : saldoCl < 0 ? `A favor ${fmtMoneda(-saldoCl)}` : "Al día"}</div>
                       <div><b>Estado:</b> {t.realizado ? "Realizado" : "Pendiente"}</div>
-                      <div className="pt-2">
+                      <FacturaMini nombre={t.cliente} extra={(clientesExtra || {})[claveCliente(t.cliente)] || {}} onGuardar={(patch) => guardarClienteExtra(claveCliente(t.cliente), { nombre: ((clientesExtra || {})[claveCliente(t.cliente)] || {}).nombre || t.cliente, ...patch })} />
+                      <div className="pt-2 flex flex-wrap gap-2">
+                        <button onClick={() => setEditando(t.id)} className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold bg-black/10"><Pencil size={13} /> Editar pedido</button>
                         <a
                           href={waLink(telefonoDe(t.cliente), mensajeT)}
                           target="_blank"
@@ -3036,6 +3247,10 @@ function FichaCliente({ cliente, extra, onGuardar, onQuitar, esManualSinPedidos 
       <div>
         <div className="text-xs font-semibold mb-1">Teléfono (WhatsApp)</div>
         <input value={telefono} onChange={(e) => setTelefono(e.target.value)} placeholder="Ej: 0981 123 456" inputMode="tel" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
+      </div>
+
+      <div className="p-2 rounded-lg bg-black/5">
+        <FacturaMini extra={extra} onGuardar={(patch) => onGuardar(patch)} />
       </div>
 
       <div>
