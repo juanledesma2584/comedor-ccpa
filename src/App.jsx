@@ -16,6 +16,7 @@ import {
   Sparkles,
   MessageCircle,
   Pencil,
+  Contact,
 } from "lucide-react";
 
 const DIAS = ["lunes", "martes", "miercoles", "jueves", "viernes"];
@@ -292,6 +293,7 @@ const TABS = [
   { id: "menu", label: "Menú", icon: ClipboardList },
   { id: "tortas", label: "Tortas", icon: CakeSlice },
   { id: "eventos", label: "Eventos", icon: PartyPopper },
+  { id: "clientes", label: "Clientes", icon: Contact },
   { id: "cuentas", label: "Cuentas", icon: Wallet },
 ];
 
@@ -311,13 +313,14 @@ export default function ComedorApp() {
   const [cargos, setCargos] = useState([]);
   const [pagos, setPagos] = useState([]);
   const [semanaRef, setSemanaRef] = useState(todayISO());
+  const [clientesExtra, setClientesExtra] = useState({}); // datos de la libreta de clientes (teléfono, cumples, notas)
   const [pedidosWeb, setPedidosWeb] = useState([]); // pedidos que mandaron las familias desde el link
   const [ultimoPago, setUltimoPago] = useState(null); // { id, monto } para el aviso "Deshacer"
   const ultimoPagoTimer = useRef(null);
 
   useEffect(() => {
     (async () => {
-      const [m, pOld, a, t, tr, c, pg] = await Promise.all([
+      const [m, pOld, a, t, tr, c, pg, cx] = await Promise.all([
         loadJSON("menus-semanales", null),
         loadJSON("plantilla-semanal", null),
         loadJSON("alumnos", []),
@@ -325,6 +328,7 @@ export default function ComedorApp() {
         loadJSON("trabajos", []),
         loadJSON("cargos", []),
         loadJSON("pagos", []),
+        loadJSON("clientes-extra", {}),
       ]);
       let menusIniciales;
       if (m) {
@@ -344,6 +348,7 @@ export default function ComedorApp() {
       setTrabajos(tr);
       setCargos(c);
       setPagos(pg);
+      setClientesExtra(cx || {});
       setLoading(false);
     })();
   }, []);
@@ -514,6 +519,20 @@ export default function ComedorApp() {
       saveJSON("menus-semanales", nextMenus);
       return nextMenus;
     });
+    flash();
+  };
+
+  // ---- Libreta de clientes ----
+  const guardarClienteExtra = async (key, patch) => {
+    const next = { ...clientesExtra, [key]: { ...(clientesExtra[key] || {}), ...patch } };
+    setClientesExtra(next);
+    await saveJSON("clientes-extra", next);
+    flash();
+  };
+  const quitarClienteExtra = async (key) => {
+    const { [key]: _x, ...resto } = clientesExtra;
+    setClientesExtra(resto);
+    await saveJSON("clientes-extra", resto);
     flash();
   };
 
@@ -763,6 +782,16 @@ export default function ComedorApp() {
         {tab === "eventos" && (
           <TabEventos trabajos={trabajos} pagos={pagos} agregarTrabajo={agregarTrabajo} toggleRealizado={toggleRealizado} quitarTrabajo={quitarTrabajo} />
         )}
+        {tab === "clientes" && (
+          <TabClientes
+            cargos={cargos}
+            tortas={tortas}
+            alumnos={alumnos}
+            extras={clientesExtra}
+            guardarExtra={guardarClienteExtra}
+            quitarExtra={quitarClienteExtra}
+          />
+        )}
         {tab === "cuentas" && (
           <TabCuentas
             alumnos={alumnos}
@@ -848,7 +877,7 @@ function BottomNav({ tab, setTab }) {
       style={{ background: PALETTE.bgSoft, borderTop: `1px solid ${PALETTE.chalkMuted}33` }}
       className="fixed bottom-0 left-0 right-0"
     >
-      <div className="max-w-3xl mx-auto grid grid-cols-6">
+      <div className="max-w-3xl mx-auto grid grid-cols-7">
         {TABS.map(({ id, label, icon: Icon }) => {
           const active = tab === id;
           return (
@@ -2114,6 +2143,376 @@ function TabCuentas({ alumnos, cargos, pagos, registrarPago, quitarPago, editarP
             </>
           );
         })()}
+      </Card>
+    </div>
+  );
+}
+
+// ================== CLIENTES (libreta + seguimiento) ==================
+function claveCliente(n) {
+  return (n || "").trim().toLowerCase();
+}
+function diasEntre(aISO, bISO) {
+  return Math.round((new Date(bISO + "T12:00:00") - new Date(aISO + "T12:00:00")) / 86400000);
+}
+// Días que faltan para el próximo cumpleaños (mes y día de la fecha guardada)
+function diasParaCumple(fechaISO, hoyISO) {
+  if (!fechaISO) return null;
+  const [, m, d] = fechaISO.split("-");
+  const anio = Number(hoyISO.slice(0, 4));
+  let prox = `${anio}-${m}-${d}`;
+  if (prox < hoyISO) prox = `${anio + 1}-${m}-${d}`;
+  return { dias: diasEntre(hoyISO, prox), fecha: prox };
+}
+function primerNombre(n) {
+  return (n || "").trim().split(" ")[0] || "";
+}
+
+function FichaCliente({ cliente, extra, onGuardar, onQuitar, esManualSinPedidos }) {
+  const [telefono, setTelefono] = useState(extra.telefono || cliente.telefonoAlumno || "");
+  const [notas, setNotas] = useState(extra.notas || "");
+  const [cumples, setCumples] = useState(extra.cumples || []);
+  const [quien, setQuien] = useState("");
+  const [fechaCumple, setFechaCumple] = useState("");
+  const [guardado, setGuardado] = useState(false);
+
+  return (
+    <div className="mt-3 space-y-3">
+      <div className="grid grid-cols-2 gap-2 text-xs">
+        <div className="p-2 rounded-lg bg-black/5">
+          <div className="opacity-60">Pedidos</div>
+          <div className="text-sm font-semibold">{cliente.pedidos.length}</div>
+        </div>
+        <div className="p-2 rounded-lg bg-black/5">
+          <div className="opacity-60">Total comprado</div>
+          <div className="text-sm font-semibold">{fmtMoneda(cliente.total)}</div>
+        </div>
+        <div className="p-2 rounded-lg bg-black/5">
+          <div className="opacity-60">Último pedido</div>
+          <div className="text-sm font-semibold">{cliente.ultimo ? fmtFechaCorta(cliente.ultimo) : "—"}</div>
+        </div>
+        <div className="p-2 rounded-lg bg-black/5">
+          <div className="opacity-60">Sabores que más pide</div>
+          <div className="text-sm font-semibold">{cliente.saboresTop.length ? cliente.saboresTop.join(", ") : "—"}</div>
+        </div>
+      </div>
+
+      <div>
+        <div className="text-xs font-semibold mb-1">Teléfono (WhatsApp)</div>
+        <input value={telefono} onChange={(e) => setTelefono(e.target.value)} placeholder="Ej: 0981 123 456" inputMode="tel" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
+      </div>
+
+      <div>
+        <div className="text-xs font-semibold mb-1">Cumpleaños a recordar</div>
+        {cumples.map((c, i) => (
+          <div key={i} className="flex items-center justify-between text-xs py-1 border-b border-black/5">
+            <span>🎂 {c.quien || "Cumpleaños"} — {c.fecha.split("-").reverse().slice(0, 2).join("/")}</span>
+            <button onClick={() => setCumples(cumples.filter((_, j) => j !== i))}><Trash2 size={13} style={{ color: PALETTE.vino }} /></button>
+          </div>
+        ))}
+        <div className="flex gap-2 mt-1">
+          <input value={quien} onChange={(e) => setQuien(e.target.value)} placeholder="¿De quién? (ej: Tomás)" className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <input type="date" value={fechaCumple} onChange={(e) => setFechaCumple(e.target.value)} className="px-2 py-2 rounded-lg text-sm bg-black/5" />
+          <button
+            onClick={() => {
+              if (!fechaCumple) return;
+              setCumples([...cumples, { quien: quien.trim(), fecha: fechaCumple }]);
+              setQuien("");
+              setFechaCumple("");
+            }}
+            className="px-3 py-2 rounded-lg"
+            style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+          >
+            <Plus size={16} />
+          </button>
+        </div>
+        <div className="text-[10px] opacity-60 mt-1">Solo importan el día y el mes; el año puede ser cualquiera.</div>
+      </div>
+
+      <div>
+        <div className="text-xs font-semibold mb-1">Notas (gustos, alergias, preferencias)</div>
+        <textarea value={notas} onChange={(e) => setNotas(e.target.value)} rows={3} placeholder="Ej: sin frutos secos, le gusta el chocolate…" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
+      </div>
+
+      <div className="flex gap-2">
+        <button
+          onClick={async () => {
+            await onGuardar({ telefono: telefono.trim(), notas: notas.trim(), cumples });
+            setGuardado(true);
+            setTimeout(() => setGuardado(false), 2000);
+          }}
+          className="flex-1 py-2 rounded-lg text-sm font-semibold"
+          style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+        >
+          {guardado ? "Guardado ✓" : "Guardar ficha"}
+        </button>
+        {esManualSinPedidos && (
+          <button onClick={onQuitar} className="px-3 py-2 rounded-lg text-sm bg-black/10">Eliminar</button>
+        )}
+      </div>
+
+      <div>
+        <div className="text-xs font-semibold mb-1">Historial de pedidos</div>
+        {cliente.pedidos.length === 0 && <div className="text-xs opacity-60">Todavía sin pedidos.</div>}
+        <div className="max-h-48 overflow-y-auto space-y-1">
+          {cliente.pedidos
+            .slice()
+            .sort((a, b) => (a.fecha < b.fecha ? 1 : -1))
+            .map((c) => (
+              <div key={c.id} className="text-xs flex justify-between gap-2 opacity-80">
+                <span className="min-w-0">{fmtFechaCorta(c.fecha)} — {TIPO_CARGO_LABEL[c.tipo] || c.tipo}{c.detalle ? ` (${c.detalle})` : ""}</span>
+                <span className="shrink-0">{fmtMoneda(c.monto)}</span>
+              </div>
+            ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TabClientes({ cargos, tortas, alumnos, extras, guardarExtra, quitarExtra }) {
+  const [busqueda, setBusqueda] = useState("");
+  const [filtro, setFiltro] = useState("todos");
+  const [abierto, setAbierto] = useState(null);
+  const [diasDormido, setDiasDormido] = useState(60);
+  const [nuevoNombre, setNuevoNombre] = useState("");
+  const [nuevoTel, setNuevoTel] = useState("");
+  const hoy = todayISO();
+
+  const clientes = useMemo(() => {
+    const mapa = new Map();
+    const asegurar = (nombre) => {
+      const key = claveCliente(nombre);
+      if (!key) return null;
+      if (!mapa.has(key)) mapa.set(key, { key, nombre: nombre.trim(), tipos: new Set(), pedidos: [], telefonoAlumno: "" });
+      return mapa.get(key);
+    };
+    cargos.forEach((c) => {
+      if (!c.cliente) return;
+      const cl = asegurar(c.cliente);
+      if (!cl) return;
+      if (c.tipo === "tortas" || c.tipo === "pinzas" || c.tipo === "eventos") {
+        cl.tipos.add(c.tipo);
+        cl.pedidos.push(c);
+      } else if (c.tipo === "ocasional") {
+        cl.tipos.add("comedor");
+      }
+    });
+    alumnos.forEach((a) => {
+      const cl = asegurar(a.nombre);
+      if (cl) {
+        cl.tipos.add("comedor");
+        cl.telefonoAlumno = a.telefono || "";
+      }
+    });
+    Object.entries(extras).forEach(([key, ex]) => {
+      if (!mapa.has(key) && ex.nombre) asegurar(ex.nombre);
+    });
+    return Array.from(mapa.values()).map((cl) => {
+      const ex = extras[cl.key] || {};
+      const fechas = cl.pedidos.map((p) => p.fecha).sort();
+      const conteo = {};
+      tortas
+        .filter((t) => claveCliente(t.cliente) === cl.key && t.sabor)
+        .forEach((t) => {
+          const k = t.sabor.trim();
+          conteo[k] = (conteo[k] || 0) + 1;
+        });
+      const saboresTop = Object.entries(conteo).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k]) => k);
+      return {
+        ...cl,
+        telefono: ex.telefono || cl.telefonoAlumno || "",
+        ultimo: fechas.length ? fechas[fechas.length - 1] : null,
+        total: cl.pedidos.reduce((s, p) => s + p.monto, 0),
+        saboresTop,
+        cumples: ex.cumples || [],
+        notas: ex.notas || "",
+        ultimoContacto: ex.ultimoContacto || null,
+        manualSinPedidos: !!ex.nombre && cl.pedidos.length === 0 && !cl.tipos.has("comedor"),
+      };
+    });
+  }, [cargos, tortas, alumnos, extras]);
+
+  // ---- Seguimiento ----
+  const cumplesProximos = [];
+  clientes.forEach((cl) => {
+    cl.cumples.forEach((c) => {
+      const r = diasParaCumple(c.fecha, hoy);
+      if (r && r.dias <= 14) cumplesProximos.push({ cl, quien: c.quien, dias: r.dias, fecha: r.fecha });
+    });
+  });
+  cumplesProximos.sort((a, b) => a.dias - b.dias);
+
+  const dormidos = clientes
+    .filter((cl) => cl.pedidos.length > 0 && cl.ultimo && diasEntre(cl.ultimo, hoy) >= diasDormido)
+    .filter((cl) => !cl.ultimoContacto || diasEntre(cl.ultimoContacto, hoy) >= 30)
+    .sort((a, b) => (a.ultimo < b.ultimo ? -1 : 1));
+
+  const msgCumple = (x) => {
+    const sabor = x.cl.saboresTop[0];
+    return `¡Hola ${primerNombre(x.cl.nombre)}! 🎂 Se acerca el cumple de ${x.quien || "tu familia"} (${fmtFechaCorta(x.fecha)}). ¿Les preparamos una torta?${
+      sabor ? ` La última vez eligieron ${sabor}, ¡podemos repetirla o probar algo nuevo!` : ""
+    }`;
+  };
+  const msgDormido = (cl) => {
+    const algo = cl.tipos.has("pinzas") && !cl.tipos.has("tortas") ? "una pizza napolitana para su evento" : "una torta o algo rico";
+    return `¡Hola ${primerNombre(cl.nombre)}! 😊 Hace un tiempo que no preparamos ${algo} para ustedes. ¿Tienen alguna fecha especial por delante? Con gusto les armamos algo.`;
+  };
+
+  const FILTROS = [
+    ["todos", "Todos"],
+    ["tortas", "Tortas"],
+    ["pinzas", "Pizza"],
+    ["eventos", "Eventos"],
+    ["comedor", "Comedor"],
+  ];
+  const lista = clientes
+    .filter((cl) => (filtro === "todos" ? cl.tipos.size === 0 || [...cl.tipos].some((t) => t !== "comedor") : cl.tipos.has(filtro)))
+    .filter((cl) => !busqueda.trim() || cl.nombre.toLowerCase().includes(busqueda.trim().toLowerCase()))
+    .sort((a, b) => a.nombre.localeCompare(b.nombre));
+
+  const agregarManual = async () => {
+    const nombre = nuevoNombre.trim();
+    if (!nombre) return;
+    await guardarExtra(claveCliente(nombre), { nombre, telefono: nuevoTel.trim() });
+    setNuevoNombre("");
+    setNuevoTel("");
+  };
+
+  return (
+    <div>
+      <Card>
+        <div className="text-sm font-semibold mb-1">A quién escribirle hoy</div>
+        <div className="text-xs opacity-60 mb-3">Los mensajes los mandás vos con un toque; la app solo te recuerda y te deja el texto armado.</div>
+
+        <div className="text-xs font-semibold mb-1">🎂 Cumpleaños en los próximos 14 días</div>
+        {cumplesProximos.length === 0 && <div className="text-xs opacity-60 mb-3">Ninguno por ahora. Cargá los cumples en la ficha de cada cliente.</div>}
+        <div className="space-y-1 mb-3">
+          {cumplesProximos.map((x, i) => (
+            <div key={i} className="flex items-center justify-between gap-2 py-1.5 border-b border-black/5 last:border-0">
+              <div className="min-w-0 text-sm">
+                <span className="font-medium">{x.cl.nombre}</span>
+                <span className="text-xs opacity-60"> · {x.quien || "cumple"} · {x.dias === 0 ? "¡hoy!" : x.dias === 1 ? "mañana" : `en ${x.dias} días`}</span>
+              </div>
+              <a
+                href={waLink(x.cl.telefono, msgCumple(x))}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => guardarExtra(x.cl.key, { ultimoContacto: hoy, nombre: extras[x.cl.key]?.nombre })}
+                className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-full shrink-0"
+                style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+              >
+                <MessageCircle size={13} /> Escribir
+              </a>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex items-center justify-between mb-1">
+          <div className="text-xs font-semibold">💤 Clientes que hace tiempo no piden</div>
+          <select value={diasDormido} onChange={(e) => setDiasDormido(Number(e.target.value))} className="text-xs px-2 py-1 rounded bg-black/5">
+            <option value={30}>30+ días</option>
+            <option value={60}>60+ días</option>
+            <option value={90}>90+ días</option>
+            <option value={180}>6+ meses</option>
+          </select>
+        </div>
+        {dormidos.length === 0 && <div className="text-xs opacity-60">Nadie por ahora.</div>}
+        <div className="space-y-1">
+          {dormidos.slice(0, 10).map((cl) => (
+            <div key={cl.key} className="flex items-center justify-between gap-2 py-1.5 border-b border-black/5 last:border-0">
+              <div className="min-w-0 text-sm">
+                <span className="font-medium">{cl.nombre}</span>
+                <span className="text-xs opacity-60"> · último pedido hace {diasEntre(cl.ultimo, hoy)} días</span>
+              </div>
+              <a
+                href={waLink(cl.telefono, msgDormido(cl))}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => guardarExtra(cl.key, { ultimoContacto: hoy, nombre: extras[cl.key]?.nombre })}
+                className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-full shrink-0"
+                style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+              >
+                <MessageCircle size={13} /> Escribir
+              </a>
+            </div>
+          ))}
+        </div>
+        {dormidos.length > 10 && <div className="text-[11px] opacity-60 mt-1">Y {dormidos.length - 10} más. Al escribirle a alguien, se saca de la lista por 30 días.</div>}
+        {dormidos.length > 0 && dormidos.length <= 10 && <div className="text-[11px] opacity-60 mt-1">Al escribirle a alguien, se saca de esta lista por 30 días.</div>}
+      </Card>
+
+      <Card>
+        <div className="text-sm font-semibold mb-2">Libreta de clientes ({lista.length})</div>
+        <input value={busqueda} onChange={(e) => setBusqueda(e.target.value)} placeholder="Buscar por nombre…" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
+        <div className="flex flex-wrap gap-2 mt-2 mb-3">
+          {FILTROS.map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => setFiltro(id)}
+              className="text-xs px-3 py-1.5 rounded-full"
+              style={{ background: filtro === id ? PALETTE.vino : "#0000000D", color: filtro === id ? PALETTE.chalk : PALETTE.cardText }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="space-y-1">
+          {lista.map((cl) => {
+            const abiertoAhora = abierto === cl.key;
+            return (
+              <div key={cl.key} className="border-b border-black/5 last:border-0 py-2">
+                <button className="w-full flex items-center justify-between text-left gap-2" onClick={() => setAbierto(abiertoAhora ? null : cl.key)}>
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium truncate">{cl.nombre}</div>
+                    <div className="text-xs opacity-60">
+                      {[...cl.tipos].map((t) => ({ tortas: "Tortas", pinzas: "Pizza", eventos: "Eventos", comedor: "Comedor" }[t])).join(" · ") || "Sin pedidos aún"}
+                      {cl.ultimo ? ` · último ${fmtFechaCorta(cl.ultimo)}` : ""}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0 text-xs opacity-70">{cl.total > 0 ? fmtMoneda(cl.total) : ""}</div>
+                </button>
+                {abiertoAhora && (
+                  <>
+                    <div className="mt-2">
+                      <a
+                        href={waLink(cl.telefono, `¡Hola ${primerNombre(cl.nombre)}! `)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-full"
+                        style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+                      >
+                        <MessageCircle size={13} /> WhatsApp
+                      </a>
+                      {!cl.telefono && <span className="text-xs opacity-60 ml-2">Sin teléfono cargado</span>}
+                    </div>
+                    <FichaCliente
+                      key={cl.key}
+                      cliente={cl}
+                      extra={extras[cl.key] || {}}
+                      onGuardar={(patch) => guardarExtra(cl.key, { ...patch, nombre: extras[cl.key]?.nombre })}
+                      onQuitar={() => { quitarExtra(cl.key); setAbierto(null); }}
+                      esManualSinPedidos={cl.manualSinPedidos}
+                    />
+                  </>
+                )}
+              </div>
+            );
+          })}
+          {lista.length === 0 && <div className="text-sm opacity-60">No hay clientes para mostrar.</div>}
+        </div>
+      </Card>
+
+      <Card>
+        <div className="text-sm font-semibold mb-2">Agregar un contacto nuevo</div>
+        <div className="text-xs opacity-60 mb-2">Para alguien que todavía no pidió nada (una consulta, un contacto de una amiga…).</div>
+        <div className="flex gap-2">
+          <input value={nuevoNombre} onChange={(e) => setNuevoNombre(e.target.value)} placeholder="Nombre" className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <input value={nuevoTel} onChange={(e) => setNuevoTel(e.target.value)} placeholder="Teléfono" inputMode="tel" className="w-32 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <button onClick={agregarManual} className="px-3 py-2 rounded-lg" style={{ background: PALETTE.vino, color: PALETTE.chalk }}>
+            <Plus size={16} />
+          </button>
+        </div>
       </Card>
     </div>
   );
