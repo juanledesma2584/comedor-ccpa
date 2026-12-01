@@ -17,6 +17,9 @@ import {
   MessageCircle,
   Pencil,
   Contact,
+  ChevronUp,
+  ChevronDown,
+  Download,
 } from "lucide-react";
 
 const DIAS = ["lunes", "martes", "miercoles", "jueves", "viernes"];
@@ -460,6 +463,26 @@ export default function ComedorApp() {
     flash();
   };
   const agregarOcasional = (nombre, opcionIdx) => agregarOcasionalFecha(fecha, nombre, opcionIdx);
+  const quitarOcasionalFecha = (fechaOc, id) => {
+    actualizarOcasionales(fechaOc, (ocasionales) => ocasionales.filter((o) => o.id !== id));
+    setCargos((prevCargos) => {
+      const nextCargos = prevCargos.filter((c) => c.trabajoId !== id);
+      saveJSON("cargos", nextCargos);
+      return nextCargos;
+    });
+    flash();
+  };
+  const cambiarOcasionalFecha = (fechaOc, id, opcionIdx) => {
+    actualizarOcasionales(fechaOc, (ocasionales) => ocasionales.map((o) => (o.id === id ? { ...o, opcionIdx } : o)));
+    const diaK = diaKeyFromISO(fechaOc);
+    const monto = Number(menuParaSemana(menus, getWeekRange(fechaOc).start)[diaK]?.[opcionIdx]?.precio) || 0;
+    setCargos((prevCargos) => {
+      const nextCargos = prevCargos.map((c) => (c.trabajoId === id && c.tipo === "ocasional" ? { ...c, monto } : c));
+      saveJSON("cargos", nextCargos);
+      return nextCargos;
+    });
+    flash();
+  };
   const quitarOcasional = (id) => {
     actualizarOcasionales(fecha, (ocasionales) => ocasionales.filter((o) => o.id !== id));
     setCargos((prevCargos) => {
@@ -490,6 +513,31 @@ export default function ComedorApp() {
     await saveJSON("alumnos", next);
     flash();
   };
+
+  // Orden de la lista de alumnos (el orden del arreglo es el que se ve en las grillas).
+  const guardarOrdenAlumnos = async (next) => {
+    setAlumnos(next);
+    await saveJSON("alumnos", next);
+    flash();
+  };
+  const moverAlumno = (id, delta) => {
+    const i = alumnos.findIndex((a) => a.id === id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= alumnos.length) return;
+    const next = alumnos.slice();
+    [next[i], next[j]] = [next[j], next[i]];
+    guardarOrdenAlumnos(next);
+  };
+  const ubicarAlumnoDebajo = (id, destinoId) => {
+    if (!destinoId || id === destinoId) return;
+    const mover = alumnos.find((a) => a.id === id);
+    if (!mover) return;
+    const sin = alumnos.filter((a) => a.id !== id);
+    const k = sin.findIndex((a) => a.id === destinoId);
+    if (k < 0) return;
+    guardarOrdenAlumnos([...sin.slice(0, k + 1), mover, ...sin.slice(k + 1)]);
+  };
+  const ordenarAlumnosAZ = () => guardarOrdenAlumnos(alumnos.slice().sort((a, b) => a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })));
 
   // Edita el menú de UNA semana puntual. Si esa semana todavía no tiene su propio
   // menú guardado (está heredando de una anterior), primero lo "hace propio" copiando
@@ -861,6 +909,8 @@ export default function ComedorApp() {
                 pedidosWeb={pedidosWeb}
                 clientesExtra={clientesExtra}
                 agregarOcasionalFecha={agregarOcasionalFecha}
+                quitarOcasionalFecha={quitarOcasionalFecha}
+                cambiarOcasionalFecha={cambiarOcasionalFecha}
                 guardarClienteExtra={guardarClienteExtra}
                 refrescarPedidosWeb={cargarPedidosWeb}
                 marcarPedidoWeb={marcarPedidoWeb}
@@ -869,7 +919,7 @@ export default function ComedorApp() {
             )}
           </>
         )}
-        {tab === "alumnos" && <TabAlumnos alumnos={alumnos} agregarAlumno={agregarAlumno} quitarAlumno={quitarAlumno} editarAlumno={editarAlumno} />}
+        {tab === "alumnos" && <TabAlumnos alumnos={alumnos} agregarAlumno={agregarAlumno} quitarAlumno={quitarAlumno} editarAlumno={editarAlumno} moverAlumno={moverAlumno} ubicarAlumnoDebajo={ubicarAlumnoDebajo} ordenarAlumnosAZ={ordenarAlumnosAZ} />}
         {tab === "menu" && (
           <TabMenu alumnos={alumnos} clientesExtra={clientesExtra} guardarClienteExtra={guardarClienteExtra} menus={menus} actualizarPlantilla={actualizarPlantilla} agregarOpcion={agregarOpcion} quitarOpcion={quitarOpcion} proyectarMenu={proyectarMenu} />
         )}
@@ -1287,12 +1337,25 @@ function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, 
   );
 }
 
-function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, actualizarEleccionFecha, pedidosWeb, clientesExtra, agregarOcasionalFecha, guardarClienteExtra, refrescarPedidosWeb, marcarPedidoWeb, loading }) {
+function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, actualizarEleccionFecha, pedidosWeb, clientesExtra, agregarOcasionalFecha, quitarOcasionalFecha, cambiarOcasionalFecha, guardarClienteExtra, refrescarPedidosWeb, marcarPedidoWeb, loading }) {
   const [verMenu, setVerMenu] = useState(true);
   const rango = getWeekRange(semanaRef);
   const weekDates = DIAS.map((_, i) => addDays(rango.start, i));
   const irAnterior = () => setSemanaRef((r) => shiftWeek(r, -1));
   const irSiguiente = () => setSemanaRef((r) => shiftWeek(r, 1));
+
+  // Contactos ocasionales (ej: un padre de prueba): una fila por persona con lo que pidió en la semana.
+  const filasOcasionales = (() => {
+    const mapa = new Map();
+    weekDates.forEach((f) => {
+      ((semanaData[f] && semanaData[f].ocasionales) || []).forEach((o) => {
+        const key = claveCliente(o.nombre);
+        if (!mapa.has(key)) mapa.set(key, { key, nombre: o.nombre, porFecha: {} });
+        mapa.get(key).porFecha[f] = { id: o.id, opcionIdx: o.opcionIdx };
+      });
+    });
+    return Array.from(mapa.values());
+  })();
 
   return (
     <div>
@@ -1394,6 +1457,44 @@ function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, ac
                 {alumnos.length === 0 && (
                   <tr><td colSpan={6} className="py-3 text-sm opacity-60">Sin alumnos cargados.</td></tr>
                 )}
+                {filasOcasionales.length > 0 && (
+                  <tr className="border-t-2 border-black/20">
+                    <td colSpan={6} className="pt-3 pb-1 text-[11px] font-semibold opacity-70">Ocasionales de esta semana (no son alumnos fijos)</td>
+                  </tr>
+                )}
+                {filasOcasionales.map((fila) => (
+                  <tr key={fila.key} className="border-t border-black/5">
+                    <td className="py-1.5 pr-2 sticky left-0 truncate max-w-[100px]" style={{ background: PALETTE.card }}>
+                      {fila.nombre}
+                      <div className="text-[10px] opacity-60">ocasional</div>
+                    </td>
+                    {DIAS.map((dia, i) => {
+                      const fechaCelda = weekDates[i];
+                      const reg = fila.porFecha[fechaCelda];
+                      const opciones = plantilla[dia] || [];
+                      return (
+                        <td key={dia} className="py-1 px-1">
+                          <select
+                            value={reg ? reg.opcionIdx : ""}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              if (raw === "") { if (reg) quitarOcasionalFecha(fechaCelda, reg.id); return; }
+                              const idx = Number(raw);
+                              if (reg) cambiarOcasionalFecha(fechaCelda, reg.id, idx);
+                              else agregarOcasionalFecha(fechaCelda, fila.nombre, idx);
+                            }}
+                            className="w-full px-1 py-1 rounded bg-black/5 text-xs"
+                          >
+                            <option value="">–</option>
+                            {opciones.map((op, idx) => (
+                              <option key={idx} value={idx}>{idx + 1}</option>
+                            ))}
+                          </select>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -1403,7 +1504,8 @@ function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, ac
   );
 }
 
-function TabAlumnos({ alumnos, agregarAlumno, quitarAlumno, editarAlumno }) {
+function TabAlumnos({ alumnos, agregarAlumno, quitarAlumno, editarAlumno, moverAlumno, ubicarAlumnoDebajo, ordenarAlumnosAZ }) {
+  const [confirmarAZ, setConfirmarAZ] = useState(false);
   const [nombre, setNombre] = useState("");
   const [curso, setCurso] = useState("");
   const [telefono, setTelefono] = useState("");
@@ -1441,7 +1543,19 @@ function TabAlumnos({ alumnos, agregarAlumno, quitarAlumno, editarAlumno }) {
         </div>
       </Card>
       <Card>
-        <div className="text-sm font-semibold mb-3">Lista de alumnos ({alumnos.length})</div>
+        <div className="flex items-center justify-between mb-1">
+          <div className="text-sm font-semibold">Lista de alumnos ({alumnos.length})</div>
+          {confirmarAZ ? (
+            <span className="text-xs flex items-center gap-2">
+              ¿Ordenar A–Z?
+              <button onClick={() => { ordenarAlumnosAZ(); setConfirmarAZ(false); }} className="underline font-semibold" style={{ color: PALETTE.vino }}>Sí</button>
+              <button onClick={() => setConfirmarAZ(false)} className="underline opacity-70">No</button>
+            </span>
+          ) : (
+            <button onClick={() => setConfirmarAZ(true)} className="text-xs underline opacity-70">Ordenar A–Z</button>
+          )}
+        </div>
+        <div className="text-[11px] opacity-60 mb-3">El orden de esta lista es el que se ve en las grillas de Comidas. Para juntar hermanos elegí «Poner debajo de…» y el nombre del hermano; con las flechas ajustás de a un lugar.</div>
         <div className="space-y-2">
           {alumnos.map((a) =>
             editandoId === a.id ? (
@@ -1461,12 +1575,25 @@ function TabAlumnos({ alumnos, agregarAlumno, quitarAlumno, editarAlumno }) {
                 </div>
               </div>
             ) : (
-              <div key={a.id} className="flex items-center justify-between py-1 border-b border-black/5 last:border-0">
-                <div>
-                  <div className="text-sm font-medium">{a.nombre}</div>
+              <div key={a.id} className="flex items-center justify-between py-1 border-b border-black/5 last:border-0 gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium truncate">{a.nombre}</div>
                   <div className="text-xs opacity-60">{[a.curso, a.telefono].filter(Boolean).join(" · ")}</div>
+                  <select
+                    value=""
+                    onChange={(e) => ubicarAlumnoDebajo(a.id, e.target.value)}
+                    className="mt-1 px-2 py-1 rounded text-[11px] bg-black/5 max-w-[170px]"
+                    aria-label={`Poner a ${a.nombre} debajo de…`}
+                  >
+                    <option value="">Poner debajo de…</option>
+                    {alumnos.filter((x) => x.id !== a.id).map((x) => (
+                      <option key={x.id} value={x.id}>{x.nombre}</option>
+                    ))}
+                  </select>
                 </div>
-                <div className="flex items-center gap-3 shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
+                  <button onClick={() => moverAlumno(a.id, -1)} aria-label="Subir"><ChevronUp size={18} /></button>
+                  <button onClick={() => moverAlumno(a.id, 1)} aria-label="Bajar"><ChevronDown size={18} /></button>
                   <button onClick={() => empezarEdicion(a)}><Pencil size={15} style={{ color: PALETTE.cardText }} /></button>
                   <button onClick={() => quitarAlumno(a.id)}><Trash2 size={16} style={{ color: PALETTE.vino }} /></button>
                 </div>
@@ -3072,15 +3199,55 @@ function TabClientes({ cargos, tortas, alumnos, extras, guardarExtra, quitarExtr
 
   const FILTROS = [
     ["todos", "Todos"],
+    ["sintel", "Sin teléfono"],
     ["tortas", "Tortas"],
     ["pinzas", "Pizza"],
     ["eventos", "Eventos"],
     ["comedor", "Comedor"],
   ];
   const lista = clientes
-    .filter((cl) => (filtro === "todos" ? cl.tipos.size === 0 || [...cl.tipos].some((t) => t !== "comedor") : cl.tipos.has(filtro)))
-    .filter((cl) => !busqueda.trim() || cl.nombre.toLowerCase().includes(busqueda.trim().toLowerCase()))
+    .filter((cl) => (filtro === "todos" ? true : filtro === "sintel" ? !cl.telefono : cl.tipos.has(filtro)))
+    .filter((cl) => {
+      const q = busqueda.trim().toLowerCase();
+      if (!q) return true;
+      const digitos = q.replace(/\D/g, "");
+      return cl.nombre.toLowerCase().includes(q) || (digitos.length >= 3 && (cl.telefono || "").replace(/\D/g, "").includes(digitos));
+    })
     .sort((a, b) => a.nombre.localeCompare(b.nombre));
+
+  const descargar = (nombreArchivo, contenido, mime) => {
+    const blob = new Blob([contenido], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = nombreArchivo;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const conTel = clientes.filter((cl) => cl.telefono);
+  const exportarCSV = () => {
+    const esc = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
+    const filas = [["Nombre", "Teléfono", "Tipo", "Notas"]].concat(
+      clientes.slice().sort((a, b) => a.nombre.localeCompare(b.nombre)).map((cl) => [
+        cl.nombre, cl.telefono || "",
+        [...cl.tipos].map((t) => ({ tortas: "Tortas", pinzas: "Pizza", eventos: "Eventos", comedor: "Comedor" }[t])).join(" / "),
+        cl.notas || "",
+      ])
+    );
+    descargar(`contactos-serafini-${todayISO()}.csv`, "\uFEFF" + filas.map((f) => f.map(esc).join(",")).join("\r\n"), "text/csv;charset=utf-8");
+  };
+  const exportarVCF = () => {
+    const tarjetas = conTel
+      .slice()
+      .sort((a, b) => a.nombre.localeCompare(b.nombre))
+      .map((cl) => {
+        const num = normalizarTelefono(cl.telefono);
+        return `BEGIN:VCARD\r\nVERSION:3.0\r\nFN:${cl.nombre}\r\nN:;${cl.nombre};;;\r\nTEL;TYPE=CELL:+${num}\r\nEND:VCARD`;
+      });
+    descargar(`contactos-serafini-${todayISO()}.vcf`, tarjetas.join("\r\n") + "\r\n", "text/vcard;charset=utf-8");
+  };
 
   const agregarManual = async () => {
     const nombre = nuevoNombre.trim();
@@ -3154,8 +3321,15 @@ function TabClientes({ cargos, tortas, alumnos, extras, guardarExtra, quitarExtr
       </Card>
 
       <Card>
-        <div className="text-sm font-semibold mb-2">Libreta de clientes ({lista.length})</div>
-        <input value={busqueda} onChange={(e) => setBusqueda(e.target.value)} placeholder="Buscar por nombre…" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
+        <div className="text-sm font-semibold mb-1">Libreta de contactos ({lista.length})</div>
+        <div className="text-xs opacity-60 mb-2">
+          Acá están todos: alumnos del comedor, ocasionales, tortas, pizza y eventos. Se guarda en la nube, así que se ve igual desde cualquier teléfono o computadora con el link de la app.
+        </div>
+        <input value={busqueda} onChange={(e) => setBusqueda(e.target.value)} placeholder="Buscar por nombre o teléfono…" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
+        <div className="flex flex-wrap gap-2 mt-2">
+          <button onClick={exportarVCF} className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-full bg-black/10"><Download size={13} /> Bajar contactos al teléfono (.vcf) · {conTel.length}</button>
+          <button onClick={exportarCSV} className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-full bg-black/10"><Download size={13} /> Planilla (.csv)</button>
+        </div>
         <div className="flex flex-wrap gap-2 mt-2 mb-3">
           {FILTROS.map(([id, label]) => (
             <button
