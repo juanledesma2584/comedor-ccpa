@@ -169,7 +169,6 @@ function etiquetaPeriodoComidas(fechaInicio, fechaFin) {
 }
 function construirMensajeExtractoAlumno(nombre, etiquetaPeriodo, comidas, pagoTotal, saldoTotal) {
   let msg = `📋 *Extracto — ${nombre}*\nPeríodo (${etiquetaPeriodo}): ${comidas} comida${comidas === 1 ? "" : "s"}\n\n`;
-  msg += `Pagado: ${fmtMoneda(pagoTotal)}\n`;
   msg += saldoTotal > 0
     ? `Total: *${fmtMoneda(saldoTotal)}*`
     : saldoTotal < 0
@@ -185,6 +184,39 @@ function construirMensajeExtractoCliente(nombre, cantidadTrabajos, pagoTotal, sa
     : saldoTotal < 0
     ? `A favor: ${fmtMoneda(-saldoTotal)}`
     : `Cuenta al día`;
+  return msg;
+}
+// Extracto mensual detallado: comidas agrupadas por opción, pagos del mes,
+// saldo anterior y total a pagar al cierre del mes.
+function construirMensajeMensualAlumno(nombre, mes, grupos, cargoMes, pagosMes, saldoAnterior, saldoCierre) {
+  const totalComidas = grupos.reduce((s, g) => s + g.cantidad, 0);
+  let msg = `📋 *Extracto de ${mes} — ${nombre}*\n\n`;
+  msg += `🍽️ ${totalComidas} comida${totalComidas === 1 ? "" : "s"}\n`;
+  grupos.forEach((g) => {
+    const nom = g.nombre.length > 32 ? g.nombre.slice(0, 30) + "…" : g.nombre;
+    msg += `• ${g.cantidad} × ${nom} — ${fmtMoneda(g.subtotal)}\n`;
+  });
+  msg += `\nConsumo del mes: ${fmtMoneda(cargoMes)}\n`;
+  if (saldoAnterior !== 0) {
+    msg += saldoAnterior > 0 ? `Saldo anterior: ${fmtMoneda(saldoAnterior)}\n` : `Saldo a favor anterior: ${fmtMoneda(-saldoAnterior)}\n`;
+  }
+  if (pagosMes.length > 0) {
+    msg += `\nPagos del mes:\n`;
+    pagosMes.forEach((p) => {
+      msg += `• ${fmtFechaCorta(p.fecha)} — ${fmtMoneda(p.monto)}\n`;
+    });
+  }
+  msg += saldoCierre > 0
+    ? `\nTotal a pagar: *${fmtMoneda(saldoCierre)}*`
+    : saldoCierre < 0
+    ? `\nA favor: ${fmtMoneda(-saldoCierre)}`
+    : `\nCuenta al día ✅`;
+  return msg;
+}
+function construirMensajeRecibo(nombre, pago, saldoTotal) {
+  let msg = `🧾 *Recibo de pago — ${nombre}*\nFecha: ${fmtFecha(pago.fecha)}\nMonto: *${fmtMoneda(pago.monto)}*\n`;
+  if (pago.nota) msg += `Detalle: ${pago.nota}\n`;
+  msg += saldoTotal > 0 ? `\nSaldo pendiente: ${fmtMoneda(saldoTotal)}` : saldoTotal < 0 ? `\nSaldo a favor: ${fmtMoneda(-saldoTotal)}` : `\nCuenta al día ✅`;
   return msg;
 }
 // Ejecuta fn() y, si algo falla (por ejemplo una fecha con un formato inesperado),
@@ -274,6 +306,8 @@ export default function ComedorApp() {
   const [cargos, setCargos] = useState([]);
   const [pagos, setPagos] = useState([]);
   const [semanaRef, setSemanaRef] = useState(todayISO());
+  const [ultimoPago, setUltimoPago] = useState(null); // { id, monto } para el aviso "Deshacer"
+  const ultimoPagoTimer = useRef(null);
 
   useEffect(() => {
     (async () => {
@@ -474,21 +508,33 @@ export default function ComedorApp() {
     flash();
   };
 
+  // Un adelanto (seña) se guarda como un pago normal vinculado al trabajo (trabajoId),
+  // así aparece en el historial de pagos y en el saldo del cliente.
+  const crearPagoAdelanto = (cliente, monto, fecha, nota, trabajoId) => ({
+    id: uid(), alumnoId: null, cliente: cliente.trim(), monto: Number(monto), fecha, nota, trabajoId,
+  });
+
   const agregarTorta = async (pedido) => {
     const tortaId = uid();
-    const total = (Number(pedido.pesoKg) || 0) * (Number(pedido.precioKg) || 0) + (pedido.tupper ? Number(pedido.precioTupper) || 0 : 0);
-    const next = [...tortas, { id: tortaId, ...pedido, entregado: false }];
+    const { adelanto, ...datos } = pedido;
+    const total = (Number(datos.pesoKg) || 0) * (Number(datos.precioKg) || 0) + (datos.tupper ? Number(datos.precioTupper) || 0 : 0);
+    const next = [...tortas, { id: tortaId, ...datos, entregado: false }];
     setTortas(next);
     await saveJSON("tortas", next);
-    const detalle = `${pedido.sabor} — ${pedido.pesoKg || 0}kg × ${fmtMoneda(pedido.precioKg)}${
-      pedido.tupper ? ` + tupper ${fmtMoneda(pedido.precioTupper)}` : ""
+    const detalle = `${datos.sabor} — ${datos.pesoKg || 0}kg × ${fmtMoneda(datos.precioKg)}${
+      datos.tupper ? ` + tupper ${fmtMoneda(datos.precioTupper)}` : ""
     }`;
     const nextCargos = [
       ...cargos,
-      { id: uid(), tipo: "tortas", cliente: pedido.cliente.trim(), fecha: pedido.fecha, monto: total, detalle, trabajoId: tortaId },
+      { id: uid(), tipo: "tortas", cliente: datos.cliente.trim(), fecha: datos.fecha, monto: total, detalle, trabajoId: tortaId },
     ];
     setCargos(nextCargos);
     await saveJSON("cargos", nextCargos);
+    if (Number(adelanto) > 0) {
+      const nextPagos = [...pagos, crearPagoAdelanto(datos.cliente, adelanto, todayISO(), "Adelanto torta", tortaId)];
+      setPagos(nextPagos);
+      await saveJSON("pagos", nextPagos);
+    }
     flash();
   };
   const toggleEntregado = async (id) => {
@@ -503,24 +549,46 @@ export default function ComedorApp() {
     const nextCargos = cargos.filter((c) => c.trabajoId !== id);
     setCargos(nextCargos);
     await saveJSON("cargos", nextCargos);
+    if (pagos.some((p) => p.trabajoId === id)) {
+      const nextPagos = pagos.filter((p) => p.trabajoId !== id);
+      setPagos(nextPagos);
+      await saveJSON("pagos", nextPagos);
+    }
     flash();
   };
 
-  const agregarTrabajo = async (tipo, cliente, fechaTrabajo, detalle, precio) => {
-    if (!cliente.trim()) return;
+  // t = { tipo, cliente, fecha, detalle, precio, precioUnidad, cantidad, sabores, adelanto }
+  const agregarTrabajo = async (t) => {
+    if (!t.cliente.trim()) return;
     const trabajoId = uid();
+    const esPizza = t.tipo === "pinzas";
+    const cantidad = Number(t.cantidad) || 0;
+    const precioUnidad = Number(t.precioUnidad) || 0;
+    const precioFinal = esPizza && precioUnidad > 0 && cantidad > 0 ? cantidad * precioUnidad : Number(t.precio) || 0;
+    const detalleBase = (t.detalle || "").trim();
+    const detalleCargo = esPizza
+      ? [cantidad ? `${cantidad} pizzas × ${fmtMoneda(precioUnidad)}` : "", (t.sabores || "").trim(), detalleBase].filter(Boolean).join(" — ")
+      : detalleBase;
     const nextTrabajos = [
       ...trabajos,
-      { id: trabajoId, tipo, cliente: cliente.trim(), fecha: fechaTrabajo, detalle: detalle.trim(), precio: Number(precio) || 0, realizado: false },
+      {
+        id: trabajoId, tipo: t.tipo, cliente: t.cliente.trim(), fecha: t.fecha, detalle: detalleBase, precio: precioFinal, realizado: false,
+        ...(esPizza ? { precioUnidad, cantidad, sabores: (t.sabores || "").trim() } : {}),
+      },
     ];
     setTrabajos(nextTrabajos);
     await saveJSON("trabajos", nextTrabajos);
     const nextCargos = [
       ...cargos,
-      { id: uid(), tipo, cliente: cliente.trim(), fecha: fechaTrabajo, monto: Number(precio) || 0, detalle: detalle.trim(), trabajoId },
+      { id: uid(), tipo: t.tipo, cliente: t.cliente.trim(), fecha: t.fecha, monto: precioFinal, detalle: detalleCargo, trabajoId },
     ];
     setCargos(nextCargos);
     await saveJSON("cargos", nextCargos);
+    if (Number(t.adelanto) > 0) {
+      const nextPagos = [...pagos, crearPagoAdelanto(t.cliente, t.adelanto, todayISO(), `Adelanto ${TIPOS_TRABAJO[t.tipo] || ""}`.trim(), trabajoId)];
+      setPagos(nextPagos);
+      await saveJSON("pagos", nextPagos);
+    }
     flash();
   };
   const toggleRealizado = async (id) => {
@@ -535,22 +603,38 @@ export default function ComedorApp() {
     const nextCargos = cargos.filter((c) => c.trabajoId !== id);
     setCargos(nextCargos);
     await saveJSON("cargos", nextCargos);
+    if (pagos.some((p) => p.trabajoId === id)) {
+      const nextPagos = pagos.filter((p) => p.trabajoId !== id);
+      setPagos(nextPagos);
+      await saveJSON("pagos", nextPagos);
+    }
     flash();
   };
 
   const registrarPago = async ({ alumnoId, cliente, monto, fecha: fechaPago, nota }) => {
     if (!monto || Number(monto) <= 0) return;
-    const next = [
-      ...pagos,
-      { id: uid(), alumnoId: alumnoId || null, cliente: cliente ? cliente.trim() : null, monto: Number(monto), fecha: fechaPago, nota: nota || "" },
-    ];
+    const nuevo = { id: uid(), alumnoId: alumnoId || null, cliente: cliente ? cliente.trim() : null, monto: Number(monto), fecha: fechaPago, nota: nota || "" };
+    const next = [...pagos, nuevo];
     setPagos(next);
     await saveJSON("pagos", next);
     flash();
+    // Aviso con botón "Deshacer" durante 10 segundos
+    setUltimoPago({ id: nuevo.id, monto: nuevo.monto });
+    if (ultimoPagoTimer.current) clearTimeout(ultimoPagoTimer.current);
+    ultimoPagoTimer.current = setTimeout(() => setUltimoPago(null), 10000);
   };
 
   const quitarPago = async (id) => {
     const next = pagos.filter((p) => p.id !== id);
+    setPagos(next);
+    await saveJSON("pagos", next);
+    setUltimoPago(null);
+    flash();
+  };
+
+  const editarPago = async (id, { monto, fecha: fechaPago, nota }) => {
+    if (!monto || Number(monto) <= 0) return;
+    const next = pagos.map((p) => (p.id === id ? { ...p, monto: Number(monto), fecha: fechaPago || p.fecha, nota: nota || "" } : p));
     setPagos(next);
     await saveJSON("pagos", next);
     flash();
@@ -634,9 +718,9 @@ export default function ComedorApp() {
         {tab === "menu" && (
           <TabMenu menus={menus} actualizarPlantilla={actualizarPlantilla} agregarOpcion={agregarOpcion} quitarOpcion={quitarOpcion} proyectarMenu={proyectarMenu} />
         )}
-        {tab === "tortas" && <TabTortas tortas={tortas} agregarTorta={agregarTorta} toggleEntregado={toggleEntregado} quitarTorta={quitarTorta} />}
+        {tab === "tortas" && <TabTortas tortas={tortas} pagos={pagos} agregarTorta={agregarTorta} toggleEntregado={toggleEntregado} quitarTorta={quitarTorta} />}
         {tab === "eventos" && (
-          <TabEventos trabajos={trabajos} agregarTrabajo={agregarTrabajo} toggleRealizado={toggleRealizado} quitarTrabajo={quitarTrabajo} />
+          <TabEventos trabajos={trabajos} pagos={pagos} agregarTrabajo={agregarTrabajo} toggleRealizado={toggleRealizado} quitarTrabajo={quitarTrabajo} />
         )}
         {tab === "cuentas" && (
           <TabCuentas
@@ -645,11 +729,22 @@ export default function ComedorApp() {
             pagos={pagos}
             registrarPago={registrarPago}
             quitarPago={quitarPago}
+            editarPago={editarPago}
             pedidosCache={pedidosCache}
             menus={menus}
           />
         )}
       </div>
+      {ultimoPago && (
+        <div className="fixed left-0 right-0 bottom-20 z-50 flex justify-center px-4">
+          <div className="flex items-center gap-3 px-4 py-2 rounded-full text-sm shadow-lg" style={{ background: PALETTE.chalk, color: PALETTE.cardText }}>
+            <span>Pago de {fmtMoneda(ultimoPago.monto)} guardado</span>
+            <button onClick={() => quitarPago(ultimoPago.id)} className="font-semibold underline" style={{ color: PALETTE.vino }}>
+              Deshacer
+            </button>
+          </div>
+        </div>
+      )}
       <BottomNav tab={tab} setTab={setTab} />
     </div>
   );
@@ -1142,7 +1237,7 @@ function TabMenu({ menus, actualizarPlantilla, agregarOpcion, quitarOpcion, proy
   );
 }
 
-function TabTortas({ tortas, agregarTorta, toggleEntregado, quitarTorta }) {
+function TabTortas({ tortas, pagos, agregarTorta, toggleEntregado, quitarTorta }) {
   const [cliente, setCliente] = useState("");
   const [sabor, setSabor] = useState("");
   const [pesoKg, setPesoKg] = useState("");
@@ -1150,6 +1245,8 @@ function TabTortas({ tortas, agregarTorta, toggleEntregado, quitarTorta }) {
   const [conTupper, setConTupper] = useState(false);
   const [precioTupper, setPrecioTupper] = useState("");
   const [fechaEntrega, setFechaEntrega] = useState(todayISO());
+  const [adelanto, setAdelanto] = useState("");
+  const [notaTorta, setNotaTorta] = useState("");
   const [busqueda, setBusqueda] = useState("");
 
   const totalPendientes = tortas.filter((t) => !t.entregado).length;
@@ -1159,6 +1256,9 @@ function TabTortas({ tortas, agregarTorta, toggleEntregado, quitarTorta }) {
     const extra = t.tupper ? Number(t.precioTupper) || 0 : 0;
     return base + extra;
   };
+
+  const adelantoDe = (t) => (pagos || []).filter((p) => p.trabajoId === t.id).reduce((s, p) => s + p.monto, 0);
+  const totalNuevo = calcTotal({ pesoKg, precioKg, tupper: conTupper, precioTupper });
 
   const ultimoPedidoCliente = useMemo(() => {
     if (!cliente.trim()) return null;
@@ -1196,12 +1296,20 @@ function TabTortas({ tortas, agregarTorta, toggleEntregado, quitarTorta }) {
           {conTupper && (
             <input value={precioTupper} onChange={(e) => setPrecioTupper(e.target.value)} placeholder="Cargo tupper" inputMode="decimal" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
           )}
+          <input value={notaTorta} onChange={(e) => setNotaTorta(e.target.value)} placeholder="Detalle / decoración (opcional)" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <input value={adelanto} onChange={(e) => setAdelanto(e.target.value)} placeholder="Adelanto pagado (opcional)" inputMode="decimal" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          {totalNuevo > 0 && (
+            <div className="col-span-2 text-xs px-3 py-2 rounded-lg bg-black/5">
+              Total: <b>{fmtMoneda(totalNuevo)}</b>
+              {Number(adelanto) > 0 && <> · Adelanto: {fmtMoneda(Number(adelanto))} · Saldo: <b>{fmtMoneda(totalNuevo - Number(adelanto))}</b></>}
+            </div>
+          )}
         </div>
         <button
           onClick={() => {
             if (!cliente.trim() || !sabor.trim()) return;
-            agregarTorta({ fecha: fechaEntrega, cliente, sabor, pesoKg, precioKg, tupper: conTupper, precioTupper });
-            setCliente(""); setSabor(""); setPesoKg(""); setPrecioKg(""); setConTupper(false); setPrecioTupper("");
+            agregarTorta({ fecha: fechaEntrega, cliente, sabor, pesoKg, precioKg, tupper: conTupper, precioTupper, nota: notaTorta.trim(), adelanto });
+            setCliente(""); setSabor(""); setPesoKg(""); setPrecioKg(""); setConTupper(false); setPrecioTupper(""); setAdelanto(""); setNotaTorta("");
           }}
           className="mt-3 w-full py-2 rounded-lg text-sm font-semibold"
           style={{ background: PALETTE.vino, color: PALETTE.chalk }}
@@ -1245,6 +1353,12 @@ function TabTortas({ tortas, agregarTorta, toggleEntregado, quitarTorta }) {
                   {fmtFecha(t.fecha)} · {t.pesoKg || 0}kg{t.tupper ? " + tupper" : ""} ·{" "}
                   <span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{fmtMoneda(calcTotal(t))}</span>
                 </div>
+                {t.nota && <div className="text-xs opacity-60">{t.nota}</div>}
+                {adelantoDe(t) > 0 && (
+                  <div className="text-xs" style={{ color: "#2E6B3E" }}>
+                    Adelanto {fmtMoneda(adelantoDe(t))} · Resta <b>{fmtMoneda(Math.max(0, calcTotal(t) - adelantoDe(t)))}</b>
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
@@ -1269,12 +1383,20 @@ function TabTortas({ tortas, agregarTorta, toggleEntregado, quitarTorta }) {
   );
 }
 
-function TabEventos({ trabajos, agregarTrabajo, toggleRealizado, quitarTrabajo }) {
+function TabEventos({ trabajos, pagos, agregarTrabajo, toggleRealizado, quitarTrabajo }) {
   const [tipo, setTipo] = useState("pinzas");
   const [cliente, setCliente] = useState("");
   const [fecha, setFecha] = useState(todayISO());
   const [detalle, setDetalle] = useState("");
   const [precio, setPrecio] = useState("");
+  const [precioUnidad, setPrecioUnidad] = useState("");
+  const [cantidad, setCantidad] = useState("");
+  const [sabores, setSabores] = useState("");
+  const [adelanto, setAdelanto] = useState("");
+
+  const esPizza = tipo === "pinzas";
+  const totalNuevo = esPizza && Number(precioUnidad) > 0 && Number(cantidad) > 0 ? Number(precioUnidad) * Number(cantidad) : Number(precio) || 0;
+  const adelantoDe = (t) => (pagos || []).filter((p) => p.trabajoId === t.id).reduce((s, p) => s + p.monto, 0);
 
   const pendientes = trabajos.filter((t) => !t.realizado).length;
 
@@ -1297,14 +1419,30 @@ function TabEventos({ trabajos, agregarTrabajo, toggleRealizado, quitarTrabajo }
         <div className="grid grid-cols-2 gap-2">
           <input value={cliente} onChange={(e) => setCliente(e.target.value)} placeholder="Cliente" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
           <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} className="px-3 py-2 rounded-lg text-sm bg-black/5" />
-          <input value={precio} onChange={(e) => setPrecio(e.target.value)} placeholder="Precio acordado" inputMode="decimal" className="px-3 py-2 rounded-lg text-sm bg-black/5" />
-          <input value={detalle} onChange={(e) => setDetalle(e.target.value)} placeholder="Detalle (lugar, cantidad, etc.)" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          {esPizza ? (
+            <>
+              <input value={cantidad} onChange={(e) => setCantidad(e.target.value)} placeholder="Cantidad de pizzas llevadas" inputMode="numeric" className="px-3 py-2 rounded-lg text-sm bg-black/5" />
+              <input value={precioUnidad} onChange={(e) => setPrecioUnidad(e.target.value)} placeholder="Precio por pizza" inputMode="decimal" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
+              <input value={sabores} onChange={(e) => setSabores(e.target.value)} placeholder="Sabores elegidos (ej: 10 muzza, 6 calabresa)" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
+              <input value={precio} onChange={(e) => setPrecio(e.target.value)} placeholder="o precio total cerrado (si no usás precio por pizza)" inputMode="decimal" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
+            </>
+          ) : (
+            <input value={precio} onChange={(e) => setPrecio(e.target.value)} placeholder="Precio acordado" inputMode="decimal" className="px-3 py-2 rounded-lg text-sm bg-black/5" />
+          )}
+          <input value={detalle} onChange={(e) => setDetalle(e.target.value)} placeholder="Detalle (lugar, horario, etc.)" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <input value={adelanto} onChange={(e) => setAdelanto(e.target.value)} placeholder="Adelanto pagado (opcional)" inputMode="decimal" className="col-span-2 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          {totalNuevo > 0 && (
+            <div className="col-span-2 text-xs px-3 py-2 rounded-lg bg-black/5">
+              Total: <b>{fmtMoneda(totalNuevo)}</b>
+              {Number(adelanto) > 0 && <> · Adelanto: {fmtMoneda(Number(adelanto))} · Saldo: <b>{fmtMoneda(totalNuevo - Number(adelanto))}</b></>}
+            </div>
+          )}
         </div>
         <button
           onClick={() => {
             if (!cliente.trim()) return;
-            agregarTrabajo(tipo, cliente, fecha, detalle, precio);
-            setCliente(""); setDetalle(""); setPrecio("");
+            agregarTrabajo({ tipo, cliente, fecha, detalle, precio, precioUnidad, cantidad, sabores, adelanto });
+            setCliente(""); setDetalle(""); setPrecio(""); setPrecioUnidad(""); setCantidad(""); setSabores(""); setAdelanto("");
           }}
           className="mt-3 w-full py-2 rounded-lg text-sm font-semibold"
           style={{ background: PALETTE.vino, color: PALETTE.chalk }}
@@ -1334,6 +1472,16 @@ function TabEventos({ trabajos, agregarTrabajo, toggleRealizado, quitarTrabajo }
                     {fmtFecha(t.fecha)}{t.detalle ? ` · ${t.detalle}` : ""} ·{" "}
                     <span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{fmtMoneda(t.precio)}</span>
                   </div>
+                  {t.tipo === "pinzas" && (t.cantidad || t.sabores) && (
+                    <div className="text-xs opacity-60">
+                      {t.cantidad ? `${t.cantidad} pizzas` : ""}{t.cantidad && t.precioUnidad ? ` × ${fmtMoneda(t.precioUnidad)}` : ""}{t.sabores ? ` · ${t.sabores}` : ""}
+                    </div>
+                  )}
+                  {adelantoDe(t) > 0 && (
+                    <div className="text-xs" style={{ color: "#2E6B3E" }}>
+                      Adelanto {fmtMoneda(adelantoDe(t))} · Resta <b>{fmtMoneda(Math.max(0, (t.precio || 0) - adelantoDe(t)))}</b>
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
@@ -1354,10 +1502,10 @@ function TabEventos({ trabajos, agregarTrabajo, toggleRealizado, quitarTrabajo }
   );
 }
 
-function PagoForm({ onGuardar }) {
-  const [monto, setMonto] = useState("");
-  const [nota, setNota] = useState("");
-  const [fecha, setFecha] = useState(todayISO());
+function PagoForm({ onGuardar, inicial, etiqueta = "Guardar", onCancelar }) {
+  const [monto, setMonto] = useState(inicial ? String(inicial.monto) : "");
+  const [nota, setNota] = useState(inicial ? inicial.nota || "" : "");
+  const [fecha, setFecha] = useState(inicial ? inicial.fecha : todayISO());
   return (
     <div className="flex gap-2 mt-2 flex-wrap">
       <input
@@ -1380,17 +1528,75 @@ function PagoForm({ onGuardar }) {
         className="flex-1 min-w-[100px] px-3 py-2 rounded-lg text-sm bg-black/5"
       />
       <button
-        onClick={() => { onGuardar(monto, nota, fecha); setMonto(""); setNota(""); }}
+        onClick={() => { onGuardar(monto, nota, fecha); if (!inicial) { setMonto(""); setNota(""); } }}
         className="px-3 py-2 rounded-lg text-sm"
         style={{ background: PALETTE.vino, color: PALETTE.chalk }}
       >
-        Guardar
+        {etiqueta}
       </button>
+      {onCancelar && (
+        <button onClick={onCancelar} className="px-3 py-2 rounded-lg text-sm bg-black/5">
+          Cancelar
+        </button>
+      )}
     </div>
   );
 }
 
-function TabCuentas({ alumnos, cargos, pagos, registrarPago, quitarPago, pedidosCache, menus }) {
+function PagoItem({ pago, nombre, telefono, saldo, editarPago, quitarPago }) {
+  const [editando, setEditando] = useState(false);
+  const [confirmando, setConfirmando] = useState(false);
+  const recibo = intentar(
+    () => construirMensajeRecibo(nombre, pago, saldo),
+    `🧾 Recibo de pago — ${nombre}\nMonto: ${fmtMoneda(pago.monto)}`
+  );
+  return (
+    <div className="py-2 border-b border-black/5 last:border-0">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-sm font-medium truncate">{nombre}</div>
+          <div className="text-xs opacity-60">
+            {fmtFechaCorta(pago.fecha)}{pago.nota ? ` · ${pago.nota}` : ""}
+          </div>
+        </div>
+        <div className="text-right shrink-0">
+          <div className="text-sm font-semibold" style={{ color: "#2E6B3E", fontFamily: "'JetBrains Mono', monospace" }}>
+            {fmtMoneda(pago.monto)}
+          </div>
+          {!confirmando && (
+            <div className="flex gap-2 justify-end">
+              <button onClick={() => setEditando(!editando)} className="text-xs underline opacity-70">Corregir</button>
+              <a href={waLink(telefono, recibo)} target="_blank" rel="noopener noreferrer" className="text-xs underline opacity-70">Recibo</a>
+              <button onClick={() => setConfirmando(true)} className="text-xs underline" style={{ color: PALETTE.vino }}>Borrar</button>
+            </div>
+          )}
+          {confirmando && (
+            <div className="flex gap-2 justify-end items-center text-xs">
+              <span>¿Borrar?</span>
+              <button onClick={() => quitarPago(pago.id)} className="underline font-semibold" style={{ color: PALETTE.vino }}>Sí</button>
+              <button onClick={() => setConfirmando(false)} className="underline opacity-70">No</button>
+            </div>
+          )}
+        </div>
+      </div>
+      {editando && (
+        <PagoForm
+          inicial={pago}
+          etiqueta="Guardar cambios"
+          onCancelar={() => setEditando(false)}
+          onGuardar={(monto, nota, fecha) => {
+            editarPago(pago.id, { monto, nota, fecha });
+            setEditando(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function TabCuentas({ alumnos, cargos, pagos, registrarPago, quitarPago, editarPago, pedidosCache, menus }) {
+  const [busquedaPago, setBusquedaPago] = useState("");
+  const [historialTodo, setHistorialTodo] = useState(false);
   const [modo, setModo] = useState("semana");
   const [ref, setRef] = useState(todayISO());
   const [pagoAbierto, setPagoAbierto] = useState(null);
@@ -1442,9 +1648,29 @@ function TabCuentas({ alumnos, cargos, pagos, registrarPago, quitarPago, pedidos
           etiquetaPeriodoExtracto = etiquetaPeriodoDefault;
         }
       }
-      return { key: `alumno:${a.id}`, nombre: a.nombre, comidasPeriodo, cargoPeriodo, pagoPeriodo, pagosPeriodo, pagosAlumno, saldoAnterior, saldoTotal, comidasExtracto, etiquetaPeriodoExtracto, itemsPeriodo, itemsTotal, ref: a };
+      // Extracto mensual: siempre del mes de la fecha de referencia (independiente de semana/mes)
+      const mr = getMonthRange(ref);
+      const enMes = (f) => f >= mr.start && f <= mr.end;
+      const cargosMes = cargosAlumno.filter((c) => enMes(c.fecha)).sort((x, y) => (x.fecha < y.fecha ? -1 : 1));
+      const gruposMap = new Map();
+      cargosMes.forEach((c) => {
+        const it = construirItem(c);
+        const k = `${it.nombreOpcion}|${it.monto}`;
+        const g = gruposMap.get(k) || { nombre: it.nombreOpcion, cantidad: 0, subtotal: 0 };
+        g.cantidad += 1;
+        g.subtotal += it.monto;
+        gruposMap.set(k, g);
+      });
+      const cargoMes = cargosMes.reduce((s, c) => s + c.monto, 0);
+      const pagosMes = pagosAlumno.filter((p) => enMes(p.fecha)).sort((x, y) => (x.fecha < y.fecha ? -1 : 1));
+      const saldoAntMes =
+        cargosAlumno.filter((c) => c.fecha < mr.start).reduce((s, c) => s + c.monto, 0) -
+        pagosAlumno.filter((p) => p.fecha < mr.start).reduce((s, p) => s + p.monto, 0);
+      const saldoCierreMes = saldoAntMes + cargoMes - pagosMes.reduce((s, p) => s + p.monto, 0);
+      const mensual = { mes: nombreMes(mr.start), grupos: Array.from(gruposMap.values()), cargoMes, pagosMes, saldoAntMes, saldoCierreMes };
+      return { key: `alumno:${a.id}`, mensual, nombre: a.nombre, comidasPeriodo, cargoPeriodo, pagoPeriodo, pagosPeriodo, pagosAlumno, saldoAnterior, saldoTotal, comidasExtracto, etiquetaPeriodoExtracto, itemsPeriodo, itemsTotal, ref: a };
     });
-  }, [alumnos, cargos, pagos, pedidosCache, menus, rango.start, rango.end, etiquetaPeriodoDefault]);
+  }, [alumnos, cargos, pagos, pedidosCache, menus, rango.start, rango.end, etiquetaPeriodoDefault, ref]);
 
   const filasClientes = useMemo(() => {
     const esCliente = (c) => c.tipo === "pinzas" || c.tipo === "eventos" || c.tipo === "tortas" || c.tipo === "ocasional";
@@ -1517,12 +1743,17 @@ function TabCuentas({ alumnos, cargos, pagos, registrarPago, quitarPago, pedidos
       </Card>
 
       <Card>
-        <div className="text-sm font-semibold mb-3">Comedor — estado por alumno</div>
+        <div className="text-sm font-semibold">Comedor — estado por alumno</div>
+        <div className="text-[10px] opacity-60 mb-3">«Extracto» es el resumen de deuda. «Mensual» envía el detalle completo de {nombreMes(getMonthRange(ref).start)} (comidas, pagos y total); cambiá el mes con las flechas de arriba.</div>
         <div className="space-y-3">
           {filasAlumnos.map((f) => {
             const mensaje = intentar(
               () => construirMensajeExtractoAlumno(f.nombre, f.etiquetaPeriodoExtracto, f.comidasExtracto, f.pagosAlumno.reduce((s, p) => s + p.monto, 0), f.saldoTotal),
               `📋 *Extracto — ${f.nombre}*\n\nTotal: ${fmtMoneda(f.saldoTotal)}`
+            );
+            const mensajeMensual = intentar(
+              () => construirMensajeMensualAlumno(f.nombre, f.mensual.mes, f.mensual.grupos, f.mensual.cargoMes, f.mensual.pagosMes, f.mensual.saldoAntMes, f.mensual.saldoCierreMes),
+              `📋 *Extracto de ${f.mensual.mes} — ${f.nombre}*\n\nTotal: ${fmtMoneda(f.mensual.saldoCierreMes)}`
             );
             const historialVisible = historialAbierto === f.key;
             return (
@@ -1547,6 +1778,9 @@ function TabCuentas({ alumnos, cargos, pagos, registrarPago, quitarPago, pedidos
                       </button>
                       <a href={waLink(f.ref.telefono, mensaje)} target="_blank" rel="noopener noreferrer" className="text-xs underline opacity-70">
                         Extracto
+                      </a>
+                      <a href={waLink(f.ref.telefono, mensajeMensual)} target="_blank" rel="noopener noreferrer" className="text-xs underline" style={{ color: PALETTE.vino }}>
+                        Mensual
                       </a>
                     </div>
                   </div>
@@ -1635,6 +1869,58 @@ function TabCuentas({ alumnos, cargos, pagos, registrarPago, quitarPago, pedidos
           })}
           {filasClientes.length === 0 && <div className="text-sm opacity-60">Todavía no hay ocasionales, tortas, pizza napolitana o eventos cargados.</div>}
         </div>
+      </Card>
+
+      <Card>
+        <div className="flex items-center justify-between mb-1">
+          <div className="text-sm font-semibold">Historial de pagos</div>
+          <button
+            onClick={() => setHistorialTodo(!historialTodo)}
+            className="text-xs px-3 py-1.5 rounded-full"
+            style={{ background: historialTodo ? PALETTE.vino : "#0000000D", color: historialTodo ? PALETTE.chalk : PALETTE.cardText }}
+          >
+            {historialTodo ? "Mostrando todo" : `Solo ${modo === "semana" ? "esta semana" : "este mes"}`}
+          </button>
+        </div>
+        <input
+          value={busquedaPago}
+          onChange={(e) => setBusquedaPago(e.target.value)}
+          placeholder="Buscar por nombre…"
+          className="w-full px-3 py-2 rounded-lg text-sm bg-black/5 mt-2"
+        />
+        {(() => {
+          const nombrePago = (p) => (p.alumnoId ? alumnos.find((a) => a.id === p.alumnoId)?.nombre || "Alumno eliminado" : p.cliente || "—");
+          const lista = pagos
+            .filter((p) => historialTodo || enRango(p.fecha))
+            .filter((p) => !busquedaPago.trim() || nombrePago(p).toLowerCase().includes(busquedaPago.trim().toLowerCase()))
+            .slice()
+            .sort((a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0));
+          const total = lista.reduce((s, p) => s + p.monto, 0);
+          const saldoDe = (p) => {
+            if (p.alumnoId) return filasAlumnos.find((f) => f.ref.id === p.alumnoId)?.saldoTotal ?? 0;
+            const k = (p.cliente || "").trim().toLowerCase();
+            return filasClientes.find((f) => f.key === `cliente:${k}`)?.saldoTotal ?? 0;
+          };
+          return (
+            <>
+              <div className="text-xs mt-2 mb-1 opacity-70">
+                {lista.length} pago{lista.length === 1 ? "" : "s"} · Total cobrado: <b>{fmtMoneda(total)}</b>
+              </div>
+              {lista.map((p) => (
+                <PagoItem
+                  key={p.id}
+                  pago={p}
+                  nombre={nombrePago(p)}
+                  telefono={p.alumnoId ? alumnos.find((a) => a.id === p.alumnoId)?.telefono : null}
+                  saldo={saldoDe(p)}
+                  editarPago={editarPago}
+                  quitarPago={quitarPago}
+                />
+              ))}
+              {lista.length === 0 && <div className="text-sm opacity-60 mt-2">No hay pagos registrados en este período.</div>}
+            </>
+          );
+        })()}
       </Card>
     </div>
   );
