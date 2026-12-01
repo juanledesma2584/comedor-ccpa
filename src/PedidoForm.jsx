@@ -38,12 +38,16 @@ export default function PedidoForm() {
         setEstado("error");
         return;
       }
-      const [alumnos, menus, previo] = await Promise.all([
+      const [alumnos, menus, previo, extras] = await Promise.all([
         leer("alumnos"),
         leer("menus-semanales"),
         leer(`pedidoweb:${semana}:${token}`),
+        leer("clientes-extra"),
       ]);
-      const a = (alumnos || []).find((x) => x.token === token);
+      // Puede ser un alumno o un contacto de prueba (que todavía no es alumno)
+      const a =
+        (alumnos || []).find((x) => x.token === token) ||
+        Object.values(extras || {}).find((x) => x.token && x.token === token && x.nombre);
       if (!a) {
         setMensajeError("Este link no es válido. Pedile a Ale que te lo envíe de nuevo.");
         setEstado("error");
@@ -77,7 +81,7 @@ export default function PedidoForm() {
       const valor = {
         tipo: "pedidoweb",
         token,
-        alumnoId: alumno.id,
+        alumnoId: alumno.id || null,
         semana,
         elecciones: soloDiasValidos,
         enviado: new Date().toISOString(),

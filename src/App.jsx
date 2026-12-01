@@ -436,22 +436,23 @@ export default function ComedorApp() {
     saveJSON(`pedidos:${fechaStr}`, next);
     flash();
   };
-  const agregarOcasional = (nombre, opcionIdx) => {
+  const agregarOcasionalFecha = (fechaOc, nombre, opcionIdx) => {
     if (!nombre.trim()) return;
     const ocasionalId = uid();
-    actualizarOcasionales(fecha, (ocasionales) => [...ocasionales, { id: ocasionalId, nombre: nombre.trim(), opcionIdx }]);
-    const diaK = diaKeyFromISO(fecha);
-    const monto = Number(menuParaSemana(menus, getWeekRange(fecha).start)[diaK]?.[opcionIdx]?.precio) || 0;
+    actualizarOcasionales(fechaOc, (ocasionales) => [...ocasionales, { id: ocasionalId, nombre: nombre.trim(), opcionIdx }]);
+    const diaK = diaKeyFromISO(fechaOc);
+    const monto = Number(menuParaSemana(menus, getWeekRange(fechaOc).start)[diaK]?.[opcionIdx]?.precio) || 0;
     setCargos((prevCargos) => {
       const nextCargos = [
         ...prevCargos,
-        { id: uid(), tipo: "ocasional", cliente: nombre.trim(), fecha, monto, detalle: "Comida ocasional", trabajoId: ocasionalId },
+        { id: uid(), tipo: "ocasional", cliente: nombre.trim(), fecha: fechaOc, monto, detalle: "Comida ocasional", trabajoId: ocasionalId },
       ];
       saveJSON("cargos", nextCargos);
       return nextCargos;
     });
     flash();
   };
+  const agregarOcasional = (nombre, opcionIdx) => agregarOcasionalFecha(fecha, nombre, opcionIdx);
   const quitarOcasional = (id) => {
     actualizarOcasionales(fecha, (ocasionales) => ocasionales.filter((o) => o.id !== id));
     setCargos((prevCargos) => {
@@ -767,6 +768,8 @@ export default function ComedorApp() {
                 semanaData={pedidosCache}
                 actualizarEleccionFecha={actualizarEleccionFecha}
                 pedidosWeb={pedidosWeb}
+                clientesExtra={clientesExtra}
+                agregarOcasionalFecha={agregarOcasionalFecha}
                 refrescarPedidosWeb={cargarPedidosWeb}
                 marcarPedidoWeb={marcarPedidoWeb}
                 loading={DIAS.some((_, i) => !pedidosCache[addDays(getWeekRange(semanaRef).start, i)])}
@@ -776,7 +779,7 @@ export default function ComedorApp() {
         )}
         {tab === "alumnos" && <TabAlumnos alumnos={alumnos} agregarAlumno={agregarAlumno} quitarAlumno={quitarAlumno} editarAlumno={editarAlumno} />}
         {tab === "menu" && (
-          <TabMenu alumnos={alumnos} guardarClienteExtra={guardarClienteExtra} menus={menus} actualizarPlantilla={actualizarPlantilla} agregarOpcion={agregarOpcion} quitarOpcion={quitarOpcion} proyectarMenu={proyectarMenu} />
+          <TabMenu alumnos={alumnos} clientesExtra={clientesExtra} guardarClienteExtra={guardarClienteExtra} menus={menus} actualizarPlantilla={actualizarPlantilla} agregarOpcion={agregarOpcion} quitarOpcion={quitarOpcion} proyectarMenu={proyectarMenu} />
         )}
         {tab === "tortas" && <TabTortas tortas={tortas} pagos={pagos} agregarTorta={agregarTorta} toggleEntregado={toggleEntregado} quitarTorta={quitarTorta} />}
         {tab === "eventos" && (
@@ -1051,7 +1054,7 @@ function TabHoy({ fecha, setFecha, esFinde, diaKey, opcionesHoy, alumnos, pedido
   );
 }
 
-function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, actualizarEleccionFecha, refrescar, marcar }) {
+function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, actualizarEleccionFecha, clientesExtra, agregarOcasionalFecha, refrescar, marcar }) {
   const [aplicando, setAplicando] = useState(null);
   const pendientes = pedidos.filter((p) => p.estado === "pendiente");
   const hechos = pedidos.filter((p) => p.estado !== "pendiente");
@@ -1066,14 +1069,21 @@ function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, 
     return { valor: idx, texto: `${idx + 1}. ${e.nombre}` };
   };
 
+  const buscarAlumno = (p) => alumnos.find((x) => x.id === p.alumnoId || x.token === p.token);
+  // Contacto de prueba (no es alumno): se identifica por el token guardado en la libreta de clientes
+  const buscarProspecto = (p) => Object.values(clientesExtra || {}).find((x) => x.token && x.token === p.token);
+
   const aprobar = async (p) => {
-    const a = alumnos.find((x) => x.id === p.alumnoId || x.token === p.token);
-    if (!a) return;
+    const a = buscarAlumno(p);
+    const prospecto = a ? null : buscarProspecto(p);
+    if (!a && !prospecto) return;
     setAplicando(p.key);
     for (let i = 0; i < DIAS.length; i++) {
       const dia = DIAS[i];
       const r = resolver(dia, p.elecciones[dia]);
-      if (r.valor !== undefined) await actualizarEleccionFecha(weekDates[i], a.id, r.valor);
+      if (r.valor === undefined) continue;
+      if (a) await actualizarEleccionFecha(weekDates[i], a.id, r.valor);
+      else if (r.valor !== "ausente") agregarOcasionalFecha(weekDates[i], prospecto.nombre, r.valor);
     }
     await marcar(p.key, "aprobado");
     setAplicando(null);
@@ -1090,7 +1100,8 @@ function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, 
       {pendientes.length === 0 && <div className="text-xs opacity-60">No hay pedidos nuevos para esta semana.</div>}
       <div className="space-y-3">
         {pendientes.map((p) => {
-          const a = alumnos.find((x) => x.id === p.alumnoId || x.token === p.token);
+          const a = buscarAlumno(p);
+          const prospecto = a ? null : buscarProspecto(p);
           let pisa = false;
           let menuCambio = false;
           const lineas = DIAS.map((dia, i) => {
@@ -1108,16 +1119,19 @@ function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, 
           });
           return (
             <div key={p.key} className="p-3 rounded-xl bg-black/5">
-              <div className="text-sm font-medium">{a ? a.nombre : "Alumno no encontrado"}</div>
+              <div className="text-sm font-medium">
+                {a ? a.nombre : prospecto ? prospecto.nombre : "Alumno no encontrado"}
+                {prospecto && <span className="text-xs opacity-60"> · contacto de prueba (se carga como comida ocasional)</span>}
+              </div>
               <div className="mt-1 space-y-0.5">{lineas}</div>
               {pisa && <div className="text-xs mt-1 font-semibold" style={{ color: PALETTE.vino }}>⚠ Cambia lo que ya estaba cargado en la grilla.</div>}
               {menuCambio && <div className="text-xs mt-1" style={{ color: PALETTE.vino }}>Los días con plato que ya no existe no se cargan.</div>}
               <div className="flex gap-2 mt-2">
                 <button
                   onClick={() => aprobar(p)}
-                  disabled={!a || aplicando === p.key}
+                  disabled={(!a && !prospecto) || aplicando === p.key}
                   className="flex-1 py-2 rounded-lg text-xs font-semibold"
-                  style={{ background: PALETTE.vino, color: PALETTE.chalk, opacity: !a || aplicando === p.key ? 0.5 : 1 }}
+                  style={{ background: PALETTE.vino, color: PALETTE.chalk, opacity: (!a && !prospecto) || aplicando === p.key ? 0.5 : 1 }}
                 >
                   {aplicando === p.key ? "Cargando…" : "Aprobar y cargar en la grilla"}
                 </button>
@@ -1136,7 +1150,7 @@ function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, 
   );
 }
 
-function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, actualizarEleccionFecha, pedidosWeb, refrescarPedidosWeb, marcarPedidoWeb, loading }) {
+function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, actualizarEleccionFecha, pedidosWeb, clientesExtra, agregarOcasionalFecha, refrescarPedidosWeb, marcarPedidoWeb, loading }) {
   const [verMenu, setVerMenu] = useState(true);
   const rango = getWeekRange(semanaRef);
   const weekDates = DIAS.map((_, i) => addDays(rango.start, i));
@@ -1162,6 +1176,8 @@ function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, ac
         weekDates={weekDates}
         semanaData={semanaData}
         actualizarEleccionFecha={actualizarEleccionFecha}
+        clientesExtra={clientesExtra}
+        agregarOcasionalFecha={agregarOcasionalFecha}
         refrescar={refrescarPedidosWeb}
         marcar={marcarPedidoWeb}
       />
@@ -1326,23 +1342,29 @@ function TabAlumnos({ alumnos, agregarAlumno, quitarAlumno, editarAlumno }) {
   );
 }
 
-function TabMenu({ alumnos, guardarClienteExtra, menus, actualizarPlantilla, agregarOpcion, quitarOpcion, proyectarMenu }) {
+function TabMenu({ alumnos, clientesExtra, guardarClienteExtra, menus, actualizarPlantilla, agregarOpcion, quitarOpcion, proyectarMenu }) {
   const [semanaRef, setSemanaRef] = useState(semanaPorDefectoEnvio());
   const [semanasProyectar, setSemanasProyectar] = useState(4);
   const [pruebaNombre, setPruebaNombre] = useState("");
   const [pruebaTel, setPruebaTel] = useState("");
+  const [pruebaToken, setPruebaToken] = useState(() => nuevoToken());
   const rango = getWeekRange(semanaRef);
   const weekKey = rango.start;
   const plantilla = menuParaSemana(menus, weekKey);
   const esPropia = !!menus[weekKey];
   const mensaje = construirMensajeMenu(plantilla, rango);
-  const mensajePrueba = `${mensaje.replace(/Avisame qué elige tu hijo\/a para cada día 🙂$/, "").trim()}\n\nSi te gusta y querés probar, avisame y te anoto 🙂`;
+  // Cada contacto de prueba tiene su propio link (token) para marcar lo que quiere probar.
+  const claveP = claveCliente(pruebaNombre.trim() || pruebaTel.trim());
+  const tokenPrueba = (clientesExtra && clientesExtra[claveP] && clientesExtra[claveP].token) || pruebaToken;
+  const linkPrueba = `${window.location.origin}/?pedido=1&s=${weekKey}&t=${tokenPrueba}`;
+  const mensajePrueba = `🍽️ *Menú CCPA* — ${fmtRango(rango.start, rango.end)}\nMirá el menú de esta semana y marcá lo que te gustaría probar 👇\n${linkPrueba}\n\nSi te gusta, avisame y te anoto 🙂`;
   const enviarPrueba = () => {
     const nombre = pruebaNombre.trim();
     const tel = pruebaTel.trim();
     if (!nombre && !tel) return;
     // Se agenda como contacto "de prueba" para el seguimiento; no es alumno ni genera cargos.
-    guardarClienteExtra(claveCliente(nombre || tel), { nombre: nombre || tel, telefono: tel, prospecto: true, menuEnviado: todayISO() });
+    guardarClienteExtra(claveP, { nombre: nombre || tel, telefono: tel, prospecto: true, menuEnviado: todayISO(), token: tokenPrueba });
+    setPruebaToken(nuevoToken());
   };
 
   return (
@@ -1426,7 +1448,7 @@ function TabMenu({ alumnos, guardarClienteExtra, menus, actualizarPlantilla, agr
       <Card>
         <div className="text-sm font-semibold mb-1">Enviar el menú a alguien nuevo (para que lo pruebe)</div>
         <div className="text-xs opacity-60 mb-3">
-          No hace falta cargarlo como alumno. Se envía el menú de esta semana y queda anotado en «Clientes» como contacto de prueba, para hacerle seguimiento. Si después se suma, lo pasás a alumno con un toque.
+          No hace falta cargarlo como alumno. Se envía el menú de esta semana con un link para que marque lo que quiere probar, y queda anotado en «Clientes» como contacto de prueba, para hacerle seguimiento. Si después se suma, lo pasás a alumno con un toque.
         </div>
         <div className="flex gap-2 mb-2">
           <input value={pruebaNombre} onChange={(e) => setPruebaNombre(e.target.value)} placeholder="Nombre (opcional)" className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5" />
