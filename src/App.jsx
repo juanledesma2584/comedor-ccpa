@@ -314,6 +314,7 @@ export default function ComedorApp() {
   const [pagos, setPagos] = useState([]);
   const [semanaRef, setSemanaRef] = useState(todayISO());
   const [clientesExtra, setClientesExtra] = useState({}); // datos de la libreta de clientes (teléfono, cumples, notas)
+  const [catalogoTortas, setCatalogoTortas] = useState(null); // masas, rellenos, colores, precios y agenda de tortas
   const [catalogoPizza, setCatalogoPizza] = useState(null); // sabores, precios, capacidad y fechas bloqueadas (se publica para el link)
   const [solicitudes, setSolicitudes] = useState([]); // solicitudes de pizza que llegan por el link
   const [pedidosWeb, setPedidosWeb] = useState([]); // pedidos que mandaron las familias desde el link
@@ -322,7 +323,7 @@ export default function ComedorApp() {
 
   useEffect(() => {
     (async () => {
-      const [m, pOld, a, t, tr, c, pg, cx, cp] = await Promise.all([
+      const [m, pOld, a, t, tr, c, pg, cx, cp, ct] = await Promise.all([
         loadJSON("menus-semanales", null),
         loadJSON("plantilla-semanal", null),
         loadJSON("alumnos", []),
@@ -332,6 +333,7 @@ export default function ComedorApp() {
         loadJSON("pagos", []),
         loadJSON("clientes-extra", {}),
         loadJSON("catalogo-pizza", null),
+        loadJSON("catalogo-tortas", null),
       ]);
       let menusIniciales;
       if (m) {
@@ -353,6 +355,7 @@ export default function ComedorApp() {
       setPagos(pg);
       setClientesExtra(cx || {});
       setCatalogoPizza(cp);
+      setCatalogoTortas(ct);
       setLoading(false);
     })();
   }, []);
@@ -558,6 +561,21 @@ export default function ComedorApp() {
     saveJSON("disponibilidad-pizza", { ocupadas, actualizado: new Date().toISOString() });
   }, [loading, trabajos, catalogoPizza]);
 
+  const guardarCatalogoTortas = async (nuevo) => {
+    setCatalogoTortas(nuevo);
+    await saveJSON("catalogo-tortas", nuevo);
+    flash();
+  };
+  const ultimaDispT = useRef("");
+  useEffect(() => {
+    if (loading || !catalogoTortas) return;
+    const ocupadas = calcularOcupadas(tortas.filter((t) => !t.entregado || t.fecha >= todayISO()), catalogoTortas).filter((f) => f >= todayISO());
+    const firma = JSON.stringify(ocupadas);
+    if (firma === ultimaDispT.current) return;
+    ultimaDispT.current = firma;
+    saveJSON("disponibilidad-tortas", { ocupadas, actualizado: new Date().toISOString() });
+  }, [loading, tortas, catalogoTortas]);
+
   const cargarSolicitudes = useCallback(async () => {
     try {
       const res = await window.storage.list("solicitud:", false);
@@ -588,6 +606,20 @@ export default function ComedorApp() {
     await agregarTrabajo({
       tipo: "pinzas", cliente: sol.nombre, fecha: sol.fecha, detalle: sol.nota || "",
       precio: sol.total || 0, precioUnidad: 0, cantidad: sol.totalPizzas || 0, sabores, adelanto: 0,
+    });
+    const k = claveCliente(sol.nombre);
+    if (sol.telefono && !(clientesExtra[k] && clientesExtra[k].telefono)) {
+      await guardarClienteExtra(k, { telefono: sol.telefono });
+    }
+    await marcarSolicitud(sol.key, "aceptada");
+  };
+
+  const aceptarSolicitudTorta = async (sol) => {
+    const sabor = [sol.masa, sol.relleno].filter(Boolean).join(" / ") || "Torta";
+    await agregarTorta({
+      fecha: sol.fecha, cliente: sol.nombre, sabor, pesoKg: sol.pesoKg, precioKg: sol.precioKg,
+      tupper: false, precioTupper: 0,
+      nota: [sol.color ? `Decorado: ${sol.color}` : "", sol.nota || ""].filter(Boolean).join(" — "), adelanto: 0,
     });
     const k = claveCliente(sol.nombre);
     if (sol.telefono && !(clientesExtra[k] && clientesExtra[k].telefono)) {
@@ -841,7 +873,23 @@ export default function ComedorApp() {
         {tab === "menu" && (
           <TabMenu alumnos={alumnos} clientesExtra={clientesExtra} guardarClienteExtra={guardarClienteExtra} menus={menus} actualizarPlantilla={actualizarPlantilla} agregarOpcion={agregarOpcion} quitarOpcion={quitarOpcion} proyectarMenu={proyectarMenu} />
         )}
-        {tab === "tortas" && <TabTortas tortas={tortas} pagos={pagos} agregarTorta={agregarTorta} toggleEntregado={toggleEntregado} quitarTorta={quitarTorta} />}
+        {tab === "tortas" && (
+          <TabTortas
+            tortas={tortas}
+            pagos={pagos}
+            cargos={cargos}
+            clientesExtra={clientesExtra}
+            catalogo={catalogoTortas}
+            guardarCatalogo={guardarCatalogoTortas}
+            solicitudes={solicitudes}
+            refrescarSolicitudes={cargarSolicitudes}
+            aceptarSolicitud={aceptarSolicitudTorta}
+            marcarSolicitud={marcarSolicitud}
+            agregarTorta={agregarTorta}
+            toggleEntregado={toggleEntregado}
+            quitarTorta={quitarTorta}
+          />
+        )}
         {tab === "eventos" && (
           <TabEventos
             trabajos={trabajos}
@@ -1612,7 +1660,9 @@ function TabMenu({ alumnos, clientesExtra, guardarClienteExtra, menus, actualiza
   );
 }
 
-function TabTortas({ tortas, pagos, agregarTorta, toggleEntregado, quitarTorta }) {
+function TabTortas({ tortas, pagos, cargos, clientesExtra, catalogo, guardarCatalogo, solicitudes, refrescarSolicitudes, aceptarSolicitud, marcarSolicitud, agregarTorta, toggleEntregado, quitarTorta }) {
+  const [abierto, setAbierto] = useState(null);
+  const [confirmarBorrar, setConfirmarBorrar] = useState(null);
   const [cliente, setCliente] = useState("");
   const [sabor, setSabor] = useState("");
   const [pesoKg, setPesoKg] = useState("");
@@ -1693,6 +1743,9 @@ function TabTortas({ tortas, pagos, agregarTorta, toggleEntregado, quitarTorta }
         </button>
       </Card>
 
+      <SolicitudesTorta solicitudes={solicitudes || []} tortas={tortas} catalogo={catalogo} aceptar={aceptarSolicitud} marcar={marcarSolicitud} refrescar={refrescarSolicitudes} />
+      <CatalogoTortas catalogo={catalogo} onGuardar={guardarCatalogo} tortas={tortas} />
+
       <Card>
         <div className="text-sm font-semibold mb-2">Historial por cliente</div>
         <input
@@ -1720,33 +1773,69 @@ function TabTortas({ tortas, pagos, agregarTorta, toggleEntregado, quitarTorta }
           )}
         </div>
         <div className="space-y-2">
-          {tortasFiltradas.map((t) => (
-            <div key={t.id} className="flex items-center justify-between py-2 border-b border-black/5 last:border-0">
-              <div className="min-w-0">
-                <div className="text-sm font-medium truncate">{t.cliente} — {t.sabor}</div>
-                <div className="text-xs opacity-60">
-                  {fmtFecha(t.fecha)} · {t.pesoKg || 0}kg{t.tupper ? " + tupper" : ""} ·{" "}
-                  <span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{fmtMoneda(calcTotal(t))}</span>
+          {tortasFiltradas.map((t) => {
+            const ad = adelantoDe(t);
+            const tot = calcTotal(t);
+            const abiertoAhora = abierto === t.id;
+            const saldoCl = saldoDeCliente(cargos, pagos, t.cliente);
+            const tel = ((clientesExtra || {})[claveCliente(t.cliente)] || {}).telefono || "";
+            const msg = intentar(() => construirMensajeTorta(t, tot, ad, saldoCl), `📋 *Extracto — ${t.cliente}*\nTorta: ${fmtMoneda(tot)}`);
+            return (
+              <div key={t.id} className="py-2 border-b border-black/5 last:border-0">
+                <div className="flex items-center justify-between gap-2">
+                  <button className="text-left min-w-0 flex-1" onClick={() => setAbierto(abiertoAhora ? null : t.id)}>
+                    <div className="text-sm font-medium truncate underline decoration-dotted">{t.cliente} — {t.sabor}</div>
+                    <div className="text-xs opacity-60">
+                      {fmtFecha(t.fecha)} · {t.pesoKg || 0}kg{t.tupper ? " + tupper" : ""} ·{" "}
+                      <span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{fmtMoneda(tot)}</span>
+                    </div>
+                    {t.nota && <div className="text-xs opacity-60">{t.nota}</div>}
+                    {ad > 0 && (
+                      <div className="text-xs" style={{ color: "#2E6B3E" }}>
+                        Adelanto {fmtMoneda(ad)} · Resta <b>{fmtMoneda(Math.max(0, tot - ad))}</b>
+                      </div>
+                    )}
+                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => toggleEntregado(t.id)}
+                      className="text-xs px-2 py-1 rounded-full"
+                      style={{ background: t.entregado ? "#0000000D" : PALETTE.mostaza, color: t.entregado ? PALETTE.cardText : "#2A1B05" }}
+                    >
+                      {t.entregado ? "Entregado" : "Marcar entregado"}
+                    </button>
+                    {confirmarBorrar === t.id ? (
+                      <span className="text-xs flex items-center gap-1">
+                        ¿Borrar?
+                        <button onClick={() => { quitarTorta(t.id); setConfirmarBorrar(null); }} className="underline font-semibold" style={{ color: PALETTE.vino }}>Sí</button>
+                        <button onClick={() => setConfirmarBorrar(null)} className="underline opacity-70">No</button>
+                      </span>
+                    ) : (
+                      <button onClick={() => setConfirmarBorrar(t.id)}><Trash2 size={15} style={{ color: PALETTE.vino }} /></button>
+                    )}
+                  </div>
                 </div>
-                {t.nota && <div className="text-xs opacity-60">{t.nota}</div>}
-                {adelantoDe(t) > 0 && (
-                  <div className="text-xs" style={{ color: "#2E6B3E" }}>
-                    Adelanto {fmtMoneda(adelantoDe(t))} · Resta <b>{fmtMoneda(Math.max(0, calcTotal(t) - adelantoDe(t)))}</b>
+                {abiertoAhora && (
+                  <div className="mt-2 p-3 rounded-xl bg-black/5 space-y-1 text-xs">
+                    <div><b>Cliente:</b> {t.cliente}{tel ? ` · ${tel}` : " · sin teléfono cargado (se agrega en Clientes)"}</div>
+                    <div className="capitalize"><b>Entrega:</b> {fmtFecha(t.fecha)}</div>
+                    <div><b>Torta:</b> {t.sabor}</div>
+                    <div><b>Peso:</b> {t.pesoKg || 0} kg{t.precioKg ? ` a ${fmtMoneda(t.precioKg)} por kg` : ""}{t.tupper ? ` + tupper ${fmtMoneda(t.precioTupper || 0)}` : ""}</div>
+                    {t.nota ? <div><b>Detalle:</b> {t.nota}</div> : null}
+                    <div><b>Total:</b> {fmtMoneda(tot)}</div>
+                    <div><b>Adelanto:</b> {fmtMoneda(ad)} · <b>Resta de esta torta:</b> {fmtMoneda(Math.max(0, tot - ad))}</div>
+                    <div><b>Saldo total del cliente:</b> {saldoCl > 0 ? `Debe ${fmtMoneda(saldoCl)}` : saldoCl < 0 ? `A favor ${fmtMoneda(-saldoCl)}` : "Al día"}</div>
+                    <div><b>Estado:</b> {t.entregado ? "Entregado" : "Pendiente"}</div>
+                    <div className="pt-2">
+                      <a href={waLink(tel, msg)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold" style={{ background: PALETTE.vino, color: PALETTE.chalk }}>
+                        <MessageCircle size={13} /> Enviar extracto
+                      </a>
+                    </div>
                   </div>
                 )}
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  onClick={() => toggleEntregado(t.id)}
-                  className="text-xs px-2 py-1 rounded-full"
-                  style={{ background: t.entregado ? "#0000000D" : PALETTE.mostaza, color: t.entregado ? PALETTE.cardText : "#2A1B05" }}
-                >
-                  {t.entregado ? "Entregado" : "Marcar entregado"}
-                </button>
-                <button onClick={() => quitarTorta(t.id)}><Trash2 size={15} style={{ color: PALETTE.vino }} /></button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
           {tortasFiltradas.length === 0 && (
             <div className="text-sm opacity-60">
               {busqueda.trim() ? "No hay pedidos de ese cliente." : "Sin pedidos todavía."}
@@ -1755,6 +1844,197 @@ function TabTortas({ tortas, pagos, agregarTorta, toggleEntregado, quitarTorta }
         </div>
       </Card>
     </div>
+  );
+}
+
+function saldoDeCliente(cargos, pagos, nombre) {
+  const k = claveCliente(nombre);
+  const c = (cargos || []).filter((x) => x.cliente && claveCliente(x.cliente) === k).reduce((a, x) => a + x.monto, 0);
+  const p = (pagos || []).filter((x) => x.cliente && claveCliente(x.cliente) === k).reduce((a, x) => a + x.monto, 0);
+  return c - p;
+}
+function construirMensajeTorta(t, total, adelanto, saldoCliente) {
+  let msg = `📋 *Extracto — ${t.cliente}*\nTorta ${t.sabor} · entrega ${fmtFecha(t.fecha)}\n${t.pesoKg || 0} kg`;
+  if (t.nota) msg += `\n${t.nota}`;
+  const resta = Math.max(0, total - adelanto);
+  msg += `\n\nTotal: ${fmtMoneda(total)}\n`;
+  if (adelanto > 0) msg += `Adelanto: ${fmtMoneda(adelanto)}\n`;
+  msg += `Resta de esta torta: *${fmtMoneda(resta)}*`;
+  if (saldoCliente > resta) msg += `\nSaldo total pendiente: *${fmtMoneda(saldoCliente)}*`;
+  return msg;
+}
+const CATALOGO_TORTAS_POR_DEFECTO = {
+  masas: [{ id: "m1", nombre: "Vainilla" }, { id: "m2", nombre: "Chocolate" }],
+  rellenos: [{ id: "r1", nombre: "Dulce de leche" }, { id: "r2", nombre: "Crema" }],
+  colores: [{ id: "c1", nombre: "Blanco" }, { id: "c2", nombre: "Rosa" }, { id: "c3", nombre: "Celeste" }],
+  precioKg: 0, precio1kg: 0, minimoKg: 2, capacidadDia: 3, anticipacion: 3, whatsapp: "", bloqueadas: [],
+};
+
+function ListaEditable({ titulo, lista, onChange }) {
+  const [nuevo, setNuevo] = useState("");
+  return (
+    <div>
+      <div className="text-xs font-semibold mb-1">{titulo}</div>
+      {lista.map((o, i) => (
+        <div key={o.id} className="flex items-center gap-2 mb-1">
+          <input value={o.nombre} onChange={(e) => onChange(lista.map((x, j) => (j === i ? { ...x, nombre: e.target.value } : x)))} className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5" />
+          <button onClick={() => onChange(lista.filter((_, j) => j !== i))}><Trash2 size={15} style={{ color: PALETTE.vino }} /></button>
+        </div>
+      ))}
+      <div className="flex gap-2">
+        <input value={nuevo} onChange={(e) => setNuevo(e.target.value)} placeholder="Agregar…" className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5" />
+        <button
+          onClick={() => { if (!nuevo.trim()) return; onChange([...lista, { id: uid(), nombre: nuevo.trim() }]); setNuevo(""); }}
+          className="px-3 py-2 rounded-lg" style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+        ><Plus size={16} /></button>
+      </div>
+    </div>
+  );
+}
+
+function CatalogoTortas({ catalogo, onGuardar, tortas }) {
+  const [abierto, setAbierto] = useState(false);
+  const [draft, setDraft] = useState(catalogo || CATALOGO_TORTAS_POR_DEFECTO);
+  const [bloqueoFecha, setBloqueoFecha] = useState("");
+  const [bloqueoMotivo, setBloqueoMotivo] = useState("");
+  const [guardado, setGuardado] = useState(false);
+  const [tel, setTel] = useState("");
+  useEffect(() => { if (catalogo) setDraft(catalogo); }, [catalogo]);
+
+  const link = `${window.location.origin}/?pedido=torta`;
+  const mensaje = `🎂 *Tortas Serafini*\nArmá tu torta: mirá la agenda libre, elegí masa, relleno, color y peso, y mandá tu solicitud 👇\n${link}`;
+  const ocupadasProx = calcularOcupadas(tortas, draft).filter((f) => f >= todayISO()).slice(0, 8);
+  const num = (k) => (e) => setDraft((d) => ({ ...d, [k]: Number(String(e.target.value).replace(/\D/g, "")) || 0 }));
+
+  return (
+    <Card>
+      <button onClick={() => setAbierto(!abierto)} className="w-full flex items-center justify-between">
+        <div className="text-left">
+          <div className="text-sm font-semibold">Link de tortas: opciones, precios y agenda</div>
+          <div className="text-xs opacity-60">{catalogo ? "Publicado: la gente ya puede pedir con el link." : "Todavía no publicado: cargá los precios y tocá «Guardar y publicar»."}</div>
+        </div>
+        <span className="text-xs underline shrink-0 ml-2">{abierto ? "Cerrar" : "Abrir"}</span>
+      </button>
+      {abierto && (
+        <div className="mt-3 space-y-4">
+          <ListaEditable titulo="Masas" lista={draft.masas || []} onChange={(l) => setDraft((d) => ({ ...d, masas: l }))} />
+          <ListaEditable titulo="Rellenos" lista={draft.rellenos || []} onChange={(l) => setDraft((d) => ({ ...d, rellenos: l }))} />
+          <ListaEditable titulo="Colores del decorado" lista={draft.colores || []} onChange={(l) => setDraft((d) => ({ ...d, colores: l }))} />
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <div className="text-xs font-semibold mb-1">Precio por kg (desde el mínimo)</div>
+              <input value={draft.precioKg || ""} onChange={num("precioKg")} placeholder="Gs." inputMode="numeric" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
+            </div>
+            <div>
+              <div className="text-xs font-semibold mb-1">Precio de 1 kg (especial)</div>
+              <input value={draft.precio1kg || ""} onChange={num("precio1kg")} placeholder="Vacío = no se vende 1 kg" inputMode="numeric" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
+            </div>
+            <div>
+              <div className="text-xs font-semibold mb-1">Mínimo (kg)</div>
+              <input value={draft.minimoKg || ""} onChange={num("minimoKg")} placeholder="2" inputMode="numeric" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
+            </div>
+            <div>
+              <div className="text-xs font-semibold mb-1">Tortas por día</div>
+              <select value={draft.capacidadDia} onChange={(e) => setDraft((d) => ({ ...d, capacidadDia: Number(e.target.value) }))} className="w-full px-2 py-2 rounded-lg text-sm bg-black/5">
+                {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </div>
+            <div>
+              <div className="text-xs font-semibold mb-1">Aviso previo (días)</div>
+              <input value={draft.anticipacion === 0 ? "0" : draft.anticipacion || ""} onChange={num("anticipacion")} inputMode="numeric" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
+            </div>
+            <div>
+              <div className="text-xs font-semibold mb-1">Tu WhatsApp (botón del link)</div>
+              <input value={draft.whatsapp || ""} onChange={(e) => setDraft((d) => ({ ...d, whatsapp: e.target.value }))} placeholder="0981…" inputMode="tel" className="w-full px-3 py-2 rounded-lg text-sm bg-black/5" />
+            </div>
+          </div>
+          <div>
+            <div className="text-xs font-semibold mb-1">Bloquear una fecha</div>
+            {(draft.bloqueadas || []).map((b, i) => (
+              <div key={i} className="flex items-center justify-between text-xs py-1 border-b border-black/5">
+                <span>🚫 {fmtFecha(b.fecha)}{b.motivo ? ` — ${b.motivo}` : ""}</span>
+                <button onClick={() => setDraft((d) => ({ ...d, bloqueadas: d.bloqueadas.filter((_, j) => j !== i) }))}><Trash2 size={13} style={{ color: PALETTE.vino }} /></button>
+              </div>
+            ))}
+            <div className="flex gap-2 mt-1">
+              <input type="date" value={bloqueoFecha} onChange={(e) => setBloqueoFecha(e.target.value)} className="px-2 py-2 rounded-lg text-sm bg-black/5" />
+              <input value={bloqueoMotivo} onChange={(e) => setBloqueoMotivo(e.target.value)} placeholder="Motivo (opcional)" className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5" />
+              <button
+                onClick={() => { if (!bloqueoFecha) return; setDraft((d) => ({ ...d, bloqueadas: [...(d.bloqueadas || []), { fecha: bloqueoFecha, motivo: bloqueoMotivo.trim() }] })); setBloqueoFecha(""); setBloqueoMotivo(""); }}
+                className="px-3 py-2 rounded-lg" style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+              ><Plus size={16} /></button>
+            </div>
+          </div>
+          <div>
+            <div className="text-xs font-semibold mb-1">Próximas fechas ocupadas</div>
+            {ocupadasProx.length === 0 && <div className="text-xs opacity-60">Ninguna: toda la agenda está libre.</div>}
+            <div className="text-xs opacity-80 space-y-0.5">{ocupadasProx.map((f) => <div key={f} className="capitalize">• {fmtFecha(f)}</div>)}</div>
+            <div className="text-[10px] opacity-60 mt-1">Se actualiza sola con las tortas cargadas. Quien use el link solo ve «ocupado».</div>
+          </div>
+          <button
+            onClick={async () => { await onGuardar(draft); setGuardado(true); setTimeout(() => setGuardado(false), 2000); }}
+            className="w-full py-2 rounded-lg text-sm font-semibold" style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+          >{guardado ? "Publicado ✓" : "Guardar y publicar"}</button>
+          <div className="p-3 rounded-xl" style={{ background: `${PALETTE.mostaza}33` }}>
+            <div className="text-xs font-semibold mb-1">Enviar el link de tortas</div>
+            <div className="text-xs whitespace-pre-wrap mb-2 opacity-80" style={{ fontFamily: "'JetBrains Mono', monospace" }}>{mensaje}</div>
+            <div className="flex gap-2">
+              <input value={tel} onChange={(e) => setTel(e.target.value)} placeholder="Teléfono (opcional)" inputMode="tel" className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm bg-black/5" />
+              <a href={waLink(tel, mensaje)} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-semibold" style={{ background: PALETTE.vino, color: PALETTE.chalk }}>
+                <MessageCircle size={15} /> Enviar
+              </a>
+            </div>
+            <div className="text-[10px] opacity-60 mt-1">Sin teléfono, WhatsApp te deja elegir el contacto.</div>
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function SolicitudesTorta({ solicitudes, tortas, catalogo, aceptar, marcar, refrescar }) {
+  const [trabajando, setTrabajando] = useState(null);
+  const pendientes = solicitudes.filter((x) => x.tipo === "torta" && x.estado === "pendiente").sort((a, b) => (a.enviado < b.enviado ? -1 : 1));
+  const cap = Number(catalogo && catalogo.capacidadDia) || 1;
+  return (
+    <Card>
+      <div className="flex items-center justify-between mb-2">
+        <div className="text-sm font-semibold">
+          Solicitudes de tortas {pendientes.length > 0 && <span style={{ color: PALETTE.vino }}>({pendientes.length} por revisar)</span>}
+        </div>
+        <button onClick={refrescar} className="text-xs underline opacity-70">Actualizar</button>
+      </div>
+      {pendientes.length === 0 && <div className="text-xs opacity-60">No hay solicitudes nuevas. Llegan desde el link de tortas.</div>}
+      <div className="space-y-3">
+        {pendientes.map((sol) => {
+          const choque = tortas.filter((t) => t.fecha === sol.fecha).length >= cap;
+          const nom = (sol.nombre || "").split(" ")[0];
+          const msgOk = `¡Hola ${nom}! 🎂 Recibí tu pedido de torta de ${sol.pesoKg} kg para el ${fmtFecha(sol.fecha)}. ¡Te confirmo la fecha! Cualquier ajuste me avisás por acá.`;
+          const msgOtra = `¡Hola ${nom}! Gracias por tu pedido de torta. Para el ${fmtFecha(sol.fecha)} ya no tengo lugar 😔 ¿Te sirve otra fecha?`;
+          return (
+            <div key={sol.key} className="p-3 rounded-xl bg-black/5">
+              <div className="text-sm font-medium">{sol.nombre}{sol.telefono ? <span className="text-xs opacity-60"> · {sol.telefono}</span> : <span className="text-xs opacity-60"> · sin WhatsApp</span>}</div>
+              <div className="text-xs capitalize opacity-80">{fmtFecha(sol.fecha)}</div>
+              <div className="text-xs mt-1">{[sol.masa && `Masa: ${sol.masa}`, sol.relleno && `Relleno: ${sol.relleno}`, sol.color && `Color: ${sol.color}`].filter(Boolean).join(" · ")}</div>
+              <div className="text-xs mt-1">{sol.pesoKg} kg · <b>{fmtMoneda(sol.total || 0)}</b></div>
+              {sol.nota && <div className="text-xs mt-1 opacity-80">«{sol.nota}»</div>}
+              {choque && <div className="text-xs mt-1 font-semibold" style={{ color: PALETTE.vino }}>⚠ Esa fecha ya llegó al límite de tortas.</div>}
+              <div className="flex flex-wrap gap-2 mt-2">
+                <button
+                  onClick={async () => { setTrabajando(sol.key); await aceptar(sol); setTrabajando(null); }}
+                  disabled={trabajando === sol.key}
+                  className="px-3 py-2 rounded-lg text-xs font-semibold"
+                  style={{ background: PALETTE.vino, color: PALETTE.chalk, opacity: trabajando === sol.key ? 0.5 : 1 }}
+                >{trabajando === sol.key ? "Agendando…" : "Aceptar y agendar"}</button>
+                <a href={waLink(sol.telefono, msgOk)} target="_blank" rel="noopener noreferrer" className="px-3 py-2 rounded-lg text-xs bg-black/10">Confirmar por WhatsApp</a>
+                <a href={waLink(sol.telefono, msgOtra)} target="_blank" rel="noopener noreferrer" className="px-3 py-2 rounded-lg text-xs bg-black/10">Proponer otra fecha</a>
+                <button onClick={() => marcar(sol.key, "descartada")} className="px-3 py-2 rounded-lg text-xs bg-black/10">Descartar</button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
   );
 }
 
@@ -2963,4 +3243,4 @@ function TabClientes({ cargos, tortas, alumnos, extras, guardarExtra, quitarExtr
   );
 }
 
-export { PALETTE, DIAS, DIA_LABEL, getWeekRange, menuParaSemana, fmtMoneda, fmtRango, fmtFecha, todayISO, addDays, useGoogleFonts };
+export { PALETTE, DIAS, DIA_LABEL, getWeekRange, menuParaSemana, fmtMoneda, fmtRango, fmtFecha, todayISO, addDays, waLink, useGoogleFonts };

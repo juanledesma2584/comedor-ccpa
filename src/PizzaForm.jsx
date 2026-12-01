@@ -16,7 +16,7 @@ async function leer(key) {
 
 const NOMBRES_DIA = ["L", "M", "M", "J", "V", "S", "D"];
 
-function Calendario({ valor, onElegir, ocupadas, minimo }) {
+export function Calendario({ valor, onElegir, ocupadas, minimo }) {
   const hoy = todayISO();
   const [mes, setMes] = useState((valor || minimo || hoy).slice(0, 7)); // "YYYY-MM"
   const [anio, m] = mes.split("-").map(Number);
