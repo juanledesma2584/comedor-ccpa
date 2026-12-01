@@ -64,6 +64,11 @@ function fmtFechaCorta(iso) {
   const d = new Date(iso + "T12:00:00");
   return d.toLocaleDateString("es-AR", { weekday: "short", day: "numeric", month: "short" });
 }
+function nuevoToken() {
+  const a = new Uint8Array(8);
+  (window.crypto || { getRandomValues: (x) => x.forEach((_, i) => (x[i] = Math.floor(Math.random() * 256))) }).getRandomValues(a);
+  return Array.from(a).map((b) => b.toString(36).padStart(2, "0")).join("").slice(0, 12);
+}
 function uid() {
   return Math.random().toString(36).slice(2, 10);
 }
@@ -306,6 +311,7 @@ export default function ComedorApp() {
   const [cargos, setCargos] = useState([]);
   const [pagos, setPagos] = useState([]);
   const [semanaRef, setSemanaRef] = useState(todayISO());
+  const [pedidosWeb, setPedidosWeb] = useState([]); // pedidos que mandaron las familias desde el link
   const [ultimoPago, setUltimoPago] = useState(null); // { id, monto } para el aviso "Deshacer"
   const ultimoPagoTimer = useRef(null);
 
@@ -330,7 +336,10 @@ export default function ComedorApp() {
         await saveJSON("menus-semanales", menusIniciales);
       }
       setMenus(menusIniciales);
-      setAlumnos(a);
+      // Cada alumno tiene un token privado para su link de pedido. Si falta, se genera y se guarda.
+      const alumnosConToken = a.map((x) => (x.token ? x : { ...x, token: nuevoToken() }));
+      if (a.some((x) => !x.token)) await saveJSON("alumnos", alumnosConToken);
+      setAlumnos(alumnosConToken);
       setTortas(t);
       setTrabajos(tr);
       setCargos(c);
@@ -450,7 +459,7 @@ export default function ComedorApp() {
 
   const agregarAlumno = async (nombre, curso, telefono) => {
     if (!nombre.trim()) return;
-    const next = [...alumnos, { id: uid(), nombre: nombre.trim(), curso: curso.trim(), telefono: telefono.trim() }];
+    const next = [...alumnos, { id: uid(), nombre: nombre.trim(), curso: curso.trim(), telefono: telefono.trim(), token: nuevoToken() }];
     setAlumnos(next);
     await saveJSON("alumnos", next);
     flash();
@@ -506,6 +515,35 @@ export default function ComedorApp() {
       return nextMenus;
     });
     flash();
+  };
+
+  // ---- Pedidos que llegan desde el link que reciben las familias ----
+  const cargarPedidosWeb = useCallback(async () => {
+    try {
+      const res = await window.storage.list("pedidoweb:", false);
+      const keys = (res && res.keys) || [];
+      const items = await Promise.all(
+        keys.map(async (k) => {
+          const v = await loadJSON(k, null);
+          return v ? { ...v, key: k } : null;
+        })
+      );
+      setPedidosWeb(items.filter(Boolean));
+    } catch (e) {
+      // sin conexión: se deja lo que había
+    }
+  }, []);
+  useEffect(() => {
+    cargarPedidosWeb();
+    const t = setInterval(cargarPedidosWeb, 60000);
+    return () => clearInterval(t);
+  }, [cargarPedidosWeb]);
+  const marcarPedidoWeb = async (key, estado) => {
+    const actual = pedidosWeb.find((p) => p.key === key);
+    if (!actual) return;
+    const { key: _k, ...resto } = actual;
+    await saveJSON(key, { ...resto, estado });
+    await cargarPedidosWeb();
   };
 
   // Un adelanto (seña) se guarda como un pago normal vinculado al trabajo (trabajoId),
@@ -682,7 +720,7 @@ export default function ComedorApp() {
                 className="flex-1 text-xs py-2 rounded-lg font-medium"
                 style={{ background: vistaComidas === "semana" ? PALETTE.vino : PALETTE.card, color: vistaComidas === "semana" ? PALETTE.chalk : PALETTE.cardText }}
               >
-                Vista semanal
+                Vista semanal{pedidosWeb.filter((p) => p.estado === "pendiente").length > 0 ? ` (${pedidosWeb.filter((p) => p.estado === "pendiente").length} nuevos)` : ""}
               </button>
             </div>
             {vistaComidas === "dia" ? (
@@ -709,6 +747,9 @@ export default function ComedorApp() {
                 setSemanaRef={setSemanaRef}
                 semanaData={pedidosCache}
                 actualizarEleccionFecha={actualizarEleccionFecha}
+                pedidosWeb={pedidosWeb}
+                refrescarPedidosWeb={cargarPedidosWeb}
+                marcarPedidoWeb={marcarPedidoWeb}
                 loading={DIAS.some((_, i) => !pedidosCache[addDays(getWeekRange(semanaRef).start, i)])}
               />
             )}
@@ -716,7 +757,7 @@ export default function ComedorApp() {
         )}
         {tab === "alumnos" && <TabAlumnos alumnos={alumnos} agregarAlumno={agregarAlumno} quitarAlumno={quitarAlumno} editarAlumno={editarAlumno} />}
         {tab === "menu" && (
-          <TabMenu menus={menus} actualizarPlantilla={actualizarPlantilla} agregarOpcion={agregarOpcion} quitarOpcion={quitarOpcion} proyectarMenu={proyectarMenu} />
+          <TabMenu alumnos={alumnos} menus={menus} actualizarPlantilla={actualizarPlantilla} agregarOpcion={agregarOpcion} quitarOpcion={quitarOpcion} proyectarMenu={proyectarMenu} />
         )}
         {tab === "tortas" && <TabTortas tortas={tortas} pagos={pagos} agregarTorta={agregarTorta} toggleEntregado={toggleEntregado} quitarTorta={quitarTorta} />}
         {tab === "eventos" && (
@@ -980,7 +1021,92 @@ function TabHoy({ fecha, setFecha, esFinde, diaKey, opcionesHoy, alumnos, pedido
   );
 }
 
-function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, actualizarEleccionFecha, loading }) {
+function PedidosRecibidos({ pedidos, alumnos, plantilla, weekDates, semanaData, actualizarEleccionFecha, refrescar, marcar }) {
+  const [aplicando, setAplicando] = useState(null);
+  const pendientes = pedidos.filter((p) => p.estado === "pendiente");
+  const hechos = pedidos.filter((p) => p.estado !== "pendiente");
+
+  // Traduce lo que marcó la familia a la elección de la grilla. Se busca por NOMBRE del plato
+  // (por si Ale cambió el orden del menú después de enviarlo).
+  const resolver = (dia, e) => {
+    if (!e) return { valor: undefined, texto: null };
+    if (e.ausente) return { valor: "ausente", texto: "No viene" };
+    const idx = (plantilla[dia] || []).findIndex((o) => o.nombre === e.nombre);
+    if (idx < 0) return { valor: undefined, texto: e.nombre, cambio: true };
+    return { valor: idx, texto: `${idx + 1}. ${e.nombre}` };
+  };
+
+  const aprobar = async (p) => {
+    const a = alumnos.find((x) => x.id === p.alumnoId || x.token === p.token);
+    if (!a) return;
+    setAplicando(p.key);
+    for (let i = 0; i < DIAS.length; i++) {
+      const dia = DIAS[i];
+      const r = resolver(dia, p.elecciones[dia]);
+      if (r.valor !== undefined) await actualizarEleccionFecha(weekDates[i], a.id, r.valor);
+    }
+    await marcar(p.key, "aprobado");
+    setAplicando(null);
+  };
+
+  return (
+    <Card>
+      <div className="flex items-center justify-between mb-2">
+        <div className="text-sm font-semibold">
+          Pedidos recibidos de las familias {pendientes.length > 0 && <span style={{ color: PALETTE.vino }}>({pendientes.length} por revisar)</span>}
+        </div>
+        <button onClick={refrescar} className="text-xs underline opacity-70">Actualizar</button>
+      </div>
+      {pendientes.length === 0 && <div className="text-xs opacity-60">No hay pedidos nuevos para esta semana.</div>}
+      <div className="space-y-3">
+        {pendientes.map((p) => {
+          const a = alumnos.find((x) => x.id === p.alumnoId || x.token === p.token);
+          let pisa = false;
+          let menuCambio = false;
+          const lineas = DIAS.map((dia, i) => {
+            const r = resolver(dia, p.elecciones[dia]);
+            if (!p.elecciones[dia]) return null;
+            const actual = a ? semanaData[weekDates[i]]?.elecciones?.[a.id] : undefined;
+            if (actual !== undefined && r.valor !== undefined && actual !== r.valor) pisa = true;
+            if (r.cambio) menuCambio = true;
+            return (
+              <div key={dia} className="text-xs">
+                <b>{DIA_LABEL[dia].slice(0, 3)}:</b> {r.texto}
+                {r.cambio && <span style={{ color: PALETTE.vino }}> (ese plato ya no está en el menú)</span>}
+              </div>
+            );
+          });
+          return (
+            <div key={p.key} className="p-3 rounded-xl bg-black/5">
+              <div className="text-sm font-medium">{a ? a.nombre : "Alumno no encontrado"}</div>
+              <div className="mt-1 space-y-0.5">{lineas}</div>
+              {pisa && <div className="text-xs mt-1 font-semibold" style={{ color: PALETTE.vino }}>⚠ Cambia lo que ya estaba cargado en la grilla.</div>}
+              {menuCambio && <div className="text-xs mt-1" style={{ color: PALETTE.vino }}>Los días con plato que ya no existe no se cargan.</div>}
+              <div className="flex gap-2 mt-2">
+                <button
+                  onClick={() => aprobar(p)}
+                  disabled={!a || aplicando === p.key}
+                  className="flex-1 py-2 rounded-lg text-xs font-semibold"
+                  style={{ background: PALETTE.vino, color: PALETTE.chalk, opacity: !a || aplicando === p.key ? 0.5 : 1 }}
+                >
+                  {aplicando === p.key ? "Cargando…" : "Aprobar y cargar en la grilla"}
+                </button>
+                <button onClick={() => marcar(p.key, "descartado")} className="px-3 py-2 rounded-lg text-xs bg-black/10">Descartar</button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {hechos.length > 0 && (
+        <div className="text-[11px] opacity-60 mt-3">
+          Ya procesados esta semana: {hechos.filter((p) => p.estado === "aprobado").length} aprobados, {hechos.filter((p) => p.estado === "descartado").length} descartados.
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, actualizarEleccionFecha, pedidosWeb, refrescarPedidosWeb, marcarPedidoWeb, loading }) {
   const [verMenu, setVerMenu] = useState(true);
   const rango = getWeekRange(semanaRef);
   const weekDates = DIAS.map((_, i) => addDays(rango.start, i));
@@ -999,6 +1125,16 @@ function TabSemana({ alumnos, plantilla, semanaRef, setSemanaRef, semanaData, ac
           Cargá de una vez lo que cada chico/a contó que va a comer esta semana (los números son las opciones del menú de ese día, X = ausente).
         </div>
       </Card>
+      <PedidosRecibidos
+        pedidos={(pedidosWeb || []).filter((p) => p.semana === rango.start)}
+        alumnos={alumnos}
+        plantilla={plantilla}
+        weekDates={weekDates}
+        semanaData={semanaData}
+        actualizarEleccionFecha={actualizarEleccionFecha}
+        refrescar={refrescarPedidosWeb}
+        marcar={marcarPedidoWeb}
+      />
       <Card style={{ background: PALETTE.mostaza, color: "#2A1B05", position: "sticky", top: 0, zIndex: 20, boxShadow: "0 6px 14px rgba(0,0,0,0.35)", padding: "10px 14px" }}>
         <button onClick={() => setVerMenu(!verMenu)} className="w-full flex items-center justify-between text-sm font-semibold">
           <span>Menú de la semana (referencia)</span>
@@ -1160,7 +1296,7 @@ function TabAlumnos({ alumnos, agregarAlumno, quitarAlumno, editarAlumno }) {
   );
 }
 
-function TabMenu({ menus, actualizarPlantilla, agregarOpcion, quitarOpcion, proyectarMenu }) {
+function TabMenu({ alumnos, menus, actualizarPlantilla, agregarOpcion, quitarOpcion, proyectarMenu }) {
   const [semanaRef, setSemanaRef] = useState(semanaPorDefectoEnvio());
   const [semanasProyectar, setSemanasProyectar] = useState(4);
   const rango = getWeekRange(semanaRef);
@@ -1244,6 +1380,35 @@ function TabMenu({ menus, actualizarPlantilla, agregarOpcion, quitarOpcion, proy
           >
             Proyectar
           </button>
+        </div>
+      </Card>
+
+      <Card>
+        <div className="text-sm font-semibold mb-1">Enviar el menú con link para elegir (uno por chico)</div>
+        <div className="text-xs opacity-60 mb-3">
+          Cada familia recibe su propio link por WhatsApp. Ahí marcan día por día y el pedido te llega a «Vista semanal» para que lo apruebes.
+          Si un alumno no tiene teléfono cargado, WhatsApp te deja elegir el contacto.
+        </div>
+        <div className="space-y-1">
+          {(alumnos || []).map((a) => {
+            const link = `${window.location.origin}/?pedido=1&s=${weekKey}&t=${a.token || ""}`;
+            const texto = `🍽️ *Menú CCPA* — ${fmtRango(rango.start, rango.end)}\nElegí lo que va a comer ${a.nombre} esta semana entrando acá 👇\n${link}`;
+            return (
+              <div key={a.id} className="flex items-center justify-between py-1.5 border-b border-black/5 last:border-0">
+                <div className="text-sm truncate">{a.nombre}{!a.telefono && <span className="text-xs opacity-50"> · sin teléfono</span>}</div>
+                <a
+                  href={waLink(a.telefono, texto)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-full shrink-0"
+                  style={{ background: PALETTE.vino, color: PALETTE.chalk }}
+                >
+                  <MessageCircle size={13} /> Enviar
+                </a>
+              </div>
+            );
+          })}
+          {(!alumnos || alumnos.length === 0) && <div className="text-sm opacity-60">Sin alumnos cargados.</div>}
         </div>
       </Card>
 
@@ -1953,3 +2118,5 @@ function TabCuentas({ alumnos, cargos, pagos, registrarPago, quitarPago, editarP
     </div>
   );
 }
+
+export { PALETTE, DIAS, DIA_LABEL, getWeekRange, menuParaSemana, fmtMoneda, fmtRango, useGoogleFonts };
